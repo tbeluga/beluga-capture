@@ -232,6 +232,119 @@ ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
 ctx.imageSmoothingEnabled = !PIXEL_ART;
 ctx.imageSmoothingQuality = 'high';
 
+
+// ===================== Sound effects =====================
+// Every sound is made right here with the Web Audio API (no sound files to load).
+// sfx(name, x) plays one; x (board position) pans it left or right.
+let audioCtx = null, masterGain = null;
+let muted = false;
+try { muted = localStorage.getItem('beluga-muted') === '1'; } catch (err) {}
+function audio() {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    audioCtx = new AC();
+    const comp = audioCtx.createDynamicsCompressor();
+    comp.connect(audioCtx.destination);
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = muted ? 0 : 0.55;
+    masterGain.connect(comp);
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+// browsers only allow sound after the player presses a key or clicks
+for (const ev of ['keydown', 'pointerdown']) window.addEventListener(ev, () => audio(), true);
+function setMuted(m) {
+  muted = m;
+  try { localStorage.setItem('beluga-muted', m ? '1' : '0'); } catch (err) {}
+  if (masterGain) masterGain.gain.setTargetAtTime(m ? 0 : 0.55, audioCtx.currentTime, 0.02);
+  if (!m) sfx('click');
+}
+function outNode(x) {
+  if (audioCtx.createStereoPanner && x != null) {
+    const pan = audioCtx.createStereoPanner();
+    pan.pan.value = clamp((x / W) * 2 - 1, -1, 1) * 0.7;
+    pan.connect(masterGain);
+    return pan;
+  }
+  return masterGain;
+}
+// one note: frequency (optionally sliding to `to`), with a quick attack and a decay
+function tone(x, freq, dur, { type = 'sine', vol = 0.3, to = null, delay = 0, attack = 0.005 } = {}) {
+  const t0 = audioCtx.currentTime + delay;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t0);
+  if (to) o.frequency.exponentialRampToValueAtTime(to, t0 + dur);
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g); g.connect(outNode(x));
+  o.start(t0); o.stop(t0 + dur + 0.02);
+}
+let noiseBuf = null;
+// a burst of filtered noise (splats, swishes, snips)
+function noise(x, dur, { vol = 0.25, filter = 'lowpass', freq = 1200, to = null, q = 1, delay = 0 } = {}) {
+  if (!noiseBuf) {
+    noiseBuf = audioCtx.createBuffer(1, audioCtx.sampleRate, audioCtx.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  const t0 = audioCtx.currentTime + delay;
+  const src = audioCtx.createBufferSource(), f = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+  src.buffer = noiseBuf;
+  f.type = filter; f.Q.value = q;
+  f.frequency.setValueAtTime(freq, t0);
+  if (to) f.frequency.exponentialRampToValueAtTime(to, t0 + dur);
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + 0.005);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  src.connect(f); f.connect(g); g.connect(outNode(x));
+  src.start(t0, Math.random() * 0.5); src.stop(t0 + dur + 0.02);
+}
+const SOUNDS = {
+  click:   (x) => tone(x, 1100, 0.05, { type: 'triangle', vol: 0.18 }),
+  start:   (x) => [523, 659, 784, 1047].forEach((f, i) => tone(x, f, 0.16, { type: 'triangle', vol: 0.22, delay: i * 0.07 })),
+  pause:   (x) => { tone(x, 660, 0.08, { type: 'triangle', vol: 0.18 }); tone(x, 440, 0.1, { type: 'triangle', vol: 0.18, delay: 0.07 }); },
+  resume:  (x) => { tone(x, 440, 0.08, { type: 'triangle', vol: 0.18 }); tone(x, 660, 0.1, { type: 'triangle', vol: 0.18, delay: 0.07 }); },
+  shell:   (x) => { tone(x, 1319, 0.09, { type: 'triangle', vol: 0.2 }); tone(x, 1976, 0.14, { type: 'triangle', vol: 0.18, delay: 0.06 }); },
+  grab:    (x) => { tone(x, 280, 0.14, { to: 900, vol: 0.3 }); tone(x, 420, 0.12, { to: 1300, vol: 0.18, delay: 0.08 }); },
+  caught:  (x) => [523, 659, 784, 1047, 1319].forEach((f, i) => tone(x, f, 0.22, { type: 'triangle', vol: 0.22, delay: i * 0.075 })),
+  rescued: (x) => [392, 494, 587, 784].forEach((f, i) => tone(x, f, 0.22, { type: 'sine', vol: 0.28, delay: i * 0.08 })),
+  tag:     (x) => { tone(x, 260, 0.28, { type: 'square', to: 70, vol: 0.16 }); noise(x, 0.12, { freq: 500, vol: 0.35 }); },
+  slimed:  (x) => { noise(x, 0.35, { freq: 2200, to: 250, vol: 0.4, q: 4 }); tone(x, 200, 0.3, { to: 55, vol: 0.3 }); },
+  respawn: (x) => [600, 760, 940].forEach((f, i) => tone(x, f, 0.1, { to: f * 1.5, vol: 0.18, delay: i * 0.09 })),
+  seaweed: (x) => { noise(x, 0.3, { filter: 'bandpass', freq: 500, to: 2400, vol: 0.4, q: 1.5 }); tone(x, 140, 0.15, { to: 90, vol: 0.25 }); },
+  scissors:(x) => { tone(x, 2637, 0.12, { type: 'triangle', vol: 0.12 }); tone(x, 3136, 0.25, { type: 'triangle', vol: 0.1, delay: 0.07 }); noise(x, 0.05, { filter: 'highpass', freq: 5000, vol: 0.2 }); },
+  snip:    (x) => noise(x, 0.05, { filter: 'highpass', freq: 3500, vol: 0.3 }),
+  cutDone: (x) => { noise(x, 0.05, { filter: 'highpass', freq: 3500, vol: 0.35 }); noise(x, 0.05, { filter: 'highpass', freq: 4200, vol: 0.35, delay: 0.09 });
+                    noise(x, 0.35, { filter: 'bandpass', freq: 2000, to: 400, vol: 0.3, delay: 0.12 }); },
+  shoot:   (x) => { tone(x, 900, 0.16, { to: 180, vol: 0.28 }); noise(x, 0.12, { freq: 1500, to: 300, vol: 0.3, q: 3 }); },
+  boing:   (x) => tone(x, 240, 0.16, { to: 480, vol: 0.16 }),
+  pop:     (x) => { tone(x, 700, 0.08, { to: 90, vol: 0.22 }); noise(x, 0.05, { freq: 3000, vol: 0.15 }); },
+  nope:    (x) => { tone(x, 150, 0.08, { type: 'square', vol: 0.08 }); tone(x, 120, 0.12, { type: 'square', vol: 0.08, delay: 0.1 }); },
+  win:     (x) => { [523, 659, 784].forEach((f, i) => tone(x, f, 0.18, { type: 'triangle', vol: 0.24, delay: i * 0.12 }));
+                    [523, 659, 784, 1047].forEach(f => tone(x, f, 0.9, { type: 'triangle', vol: 0.14, delay: 0.38 })); },
+  lose:    (x) => [392, 370, 349, 294].forEach((f, i) => tone(x, f, i === 3 ? 0.7 : 0.26, { type: 'triangle', vol: 0.22, delay: i * 0.24, to: i === 3 ? 262 : null })),
+};
+const lastPlayed = {};
+function sfx(name, x = null) {
+  if (muted) return;
+  const ac = audio();
+  if (!ac) return;
+  if (ac.state !== 'running') {
+    // the very first key press wakes the audio up; play that sound once it's ready
+    const asked = performance.now();
+    ac.resume().then(() => { if (performance.now() - asked < 400) SOUNDS[name](x); }).catch(() => {});
+    return;
+  }
+  const now = ac.currentTime;
+  if (lastPlayed[name] && now - lastPlayed[name] < 0.04) return;   // don't stack the same sound
+  lastPlayed[name] = now;
+  try { SOUNDS[name](x); } catch (err) {}
+}
+
 // ===================== Images =====================
 const IMAGE_SRC = {
   'beluga-blue': 'assets/beluga-blue.png',
@@ -409,8 +522,8 @@ function newGame() {
   if (players1) game.players.orange.ai = makeAI();
 }
 
-function startGame() { newGame(); winner = null; state = 'playing'; }
-function toTitle() { series.blue = 0; series.orange = 0; game = null; state = 'title'; }
+function startGame() { newGame(); winner = null; state = 'playing'; sfx('start'); }
+function toTitle() { series.blue = 0; series.orange = 0; game = null; state = 'title'; sfx('click'); }
 
 // ===================== Input =====================
 const PREVENT = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Slash', 'Backspace', 'Quote']);
@@ -420,22 +533,25 @@ window.addEventListener('keydown', (e) => {
   if (state === 'title') {
     if (e.repeat) return;
     if (e.code === 'Space') startGame();
-    else if (e.code === 'Digit1' || e.code === 'Numpad1') players1 = true;
-    else if (e.code === 'Digit2' || e.code === 'Numpad2') players1 = false;
+    else if (e.code === 'Digit1' || e.code === 'Numpad1') { players1 = true; sfx('click'); }
+    else if (e.code === 'Digit2' || e.code === 'Numpad2') { players1 = false; sfx('click'); }
     else if (players1 && (e.code === 'ArrowLeft' || e.code === 'KeyA')) changeLevel(-1);
     else if (players1 && (e.code === 'ArrowRight' || e.code === 'KeyD')) changeLevel(1);
   } else if (state === 'playing') {
-    if (e.code === 'Escape') { state = 'paused'; return; }
+    if (e.code === 'Escape') { state = 'paused'; sfx('pause'); return; }
     if (e.repeat) return;
     for (const p of Object.values(game.players)) {
       for (const c of controlSets(p)) {
-        if (e.code === c.seaweed) buySeaweed(p);
-        else if (e.code === c.scissors) buyScissors(p);
-        else if (e.code === c.slime) buySlime(p);
+        // a buzz when it can't be bought (not enough shells, already have one, ...)
+        let ok = null;
+        if (e.code === c.seaweed) ok = buySeaweed(p);
+        else if (e.code === c.scissors) ok = buyScissors(p);
+        else if (e.code === c.slime) ok = buySlime(p);
+        if (ok === false) sfx('nope', p.x);
       }
     }
   } else if (state === 'paused') {
-    if (e.code === 'Escape' && !e.repeat) state = 'playing';
+    if (e.code === 'Escape' && !e.repeat) { state = 'playing'; sfx('resume'); }
     else if (e.code === 'Backspace') toTitle();
   } else if (state === 'over') {
     if ((e.code === 'Space' || e.code === 'Enter') && !e.repeat) startGame();
@@ -445,14 +561,15 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => { keys.delete(e.code); });
 function changeLevel(step) {
   const i = clamp(AI_ORDER.indexOf(aiLevel) + step, 0, AI_ORDER.length - 1);
+  sfx(AI_ORDER[i] === aiLevel ? 'nope' : 'click');
   aiLevel = AI_ORDER[i];
 }
 window.addEventListener('blur', () => keys.clear());
 
 // ===================== Purchases =====================
 function buySeaweed(p) {
-  if (!p.alive || p.shells < COST_SEAWEED) return;
-  if (game.walls.filter(w => w.owner === p.team).length >= SEAWEED_MAX) return;
+  if (!p.alive || p.shells < COST_SEAWEED) return false;
+  if (game.walls.filter(w => w.owner === p.team).length >= SEAWEED_MAX) return false;
   const d = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[p.facing];
   const vertical = p.facing === 'left' || p.facing === 'right';
   const { hw, hh } = belugaHalf(p.team);
@@ -462,26 +579,30 @@ function buySeaweed(p) {
   const rect = { x: cx - w / 2, y: cy - h / 2, w, h, vertical, owner: p.team, born: game.time };
   // entirely inside own half and the board
   const minX = p.team === 'blue' ? 0 : MID, maxX = p.team === 'blue' ? MID : W;
-  if (rect.x < minX || rect.x + rect.w > maxX || rect.y < 0 || rect.y + rect.h > H) return;
+  if (rect.x < minX || rect.x + rect.w > maxX || rect.y < 0 || rect.y + rect.h > H) return false;
   for (const q of Object.values(game.players)) {
-    if (q.alive && touchesRect(q, rect, 2)) return;
+    if (q.alive && touchesRect(q, rect, 2)) return false;
   }
   game.walls.push(rect);
   p.shells -= COST_SEAWEED;
   p.stats.seaweed++;
+  sfx('seaweed', cx);
+  return true;
 }
 
 function buyScissors(p) {
-  if (!p.alive || p.scissors || p.shells < COST_SCISSORS) return;
+  if (!p.alive || p.scissors || p.shells < COST_SCISSORS) return false;
   p.scissors = true;
   p.shells -= COST_SCISSORS;
+  sfx('scissors', p.x);
+  return true;
 }
 
 // Shoots a slime ball out of the beluga's head: the way it is swimming, or straight ahead
 // (the way its face points) when it is holding still. The computer passes its own aim.
 function buySlime(p, aim) {
-  if (!p.alive || p.shells < COST_SLIME) return;
-  if (game.slimes.some(s => s.owner === p.team)) return;
+  if (!p.alive || p.shells < COST_SLIME) return false;
+  if (game.slimes.some(s => s.owner === p.team)) return false;
   const sgn = faces(p) ? -1 : 1;
   let d = aim || (p.moving ? p.aim : { x: sgn, y: 0 });
   const l = Math.hypot(d.x, d.y) || 1; d = { x: d.x / l, y: d.y / l };
@@ -494,6 +615,8 @@ function buySlime(p, aim) {
     life: SLIME_LIFE, phase: Math.random() * 6,
   });
   p.shells -= COST_SLIME;
+  sfx('shoot', p.x);
+  return true;
 }
 
 // ===================== Update =====================
@@ -532,6 +655,7 @@ function updatePlayer(p, dt) {
       p.x = BASE_X[p.team]; p.y = BASE_Y;
       p.facing = p.lastH = p.team === 'blue' ? 'right' : 'left';
       p.protect = PROTECT_TIME;
+      sfx('respawn', p.x);
     }
     return;
   }
@@ -570,6 +694,7 @@ function updatePlayer(p, dt) {
     const s = game.shells[i];
     if (!onSide(p.team, s.x) && touchesCircle(p, s.x, s.y, SHELL_R)) {
       game.shells.splice(i, 1);
+      sfx('shell', s.x);
       p.shells++;
       p.stats.shells++;
     }
@@ -582,6 +707,7 @@ function updatePlayer(p, dt) {
       const pos = slotPos(f.circle, f.n);
       if (touchesCircle(p, pos.x, pos.y, FISH_HIT_R)) {
         f.from = f.circle; f.circle = null; f.carrier = p; p.carry = f;
+        sfx('grab', p.x);
         recomputeScore();
         break;
       }
@@ -593,8 +719,8 @@ function updatePlayer(p, dt) {
   if (p.carry && touchesCircle(p, CIRCLE_X[p.team],
         p.carry.team === p.team ? HOME_Y : CAUGHT_Y, CIRCLE_R)) {
     const f = p.carry;
-    if (f.team !== p.team) { f.circle = { team: p.team, kind: 'caught' }; p.stats.caught++; }
-    else { f.circle = { team: p.team, kind: 'home' }; p.stats.rescued++; }
+    if (f.team !== p.team) { f.circle = { team: p.team, kind: 'caught' }; p.stats.caught++; sfx('caught', p.x); }
+    else { f.circle = { team: p.team, kind: 'home' }; p.stats.rescued++; sfx('rescued', p.x); }
     f.carrier = null; f.from = null; p.carry = null;
     recomputeScore();
     if (game.score[p.team] >= WIN_COUNT) endGame(p.team);
@@ -614,10 +740,13 @@ function updatePlayer(p, dt) {
   const cutHeld = p.ai ? p.ai.input.cut : holding(p, 'cut');
   if (p.scissors && cutHeld) {
     if (best) {
+      const before = best === p.cutTarget ? p.cutT : 0;
       if (best === p.cutTarget) p.cutT += dt;
       else { p.cutTarget = best; p.cutT = dt; }
+      if (Math.floor(p.cutT / 0.3) > Math.floor(before / 0.3) || before === 0) sfx('snip', p.x);
       if (p.cutT >= CUT_TIME) {
         game.walls.splice(game.walls.indexOf(best), 1);
+        sfx('cutDone', p.x);
         p.scissors = false; p.cutT = 0; p.cutTarget = null;
       }
     } else { p.cutT = 0; p.cutTarget = null; }
@@ -636,7 +765,7 @@ function update(dt) {
   // Tagging: intruder touched by a defender who is on its home half
   for (const [p, e] of [[blue, orange], [orange, blue]]) {
     if (p.alive && e.alive && inEnemyHalf(p) && onOwnHalf(e) &&
-        belugasTouch(p, e)) kill(p);
+        belugasTouch(p, e)) { kill(p); sfx('tag', p.x); }
   }
 
   // Shells
@@ -662,7 +791,7 @@ function update(dt) {
   for (let i = game.slimes.length - 1; i >= 0; i--) {
     const s = game.slimes[i];
     s.life -= dt;
-    if (s.life <= 0) { game.slimes.splice(i, 1); continue; }
+    if (s.life <= 0) { game.slimes.splice(i, 1); sfx('pop', s.x); continue; }
     // It only bounces on the opponent's side. On the shooter's own side it flies straight
     // (through the shooter's own seaweed) and pops if it reaches the edge of the board.
     // Once it crosses the middle it is trapped there: it bounces off that side's edges,
@@ -672,12 +801,13 @@ function update(dt) {
     if (!s.trapped) {
       s.x += s.vx * dt; s.y += s.vy * dt;
       if (s.x < SLIME_R || s.x > W - SLIME_R || s.y < SLIME_R || s.y > H - SLIME_R) {
-        game.slimes.splice(i, 1); continue;
+        game.slimes.splice(i, 1); sfx('pop', s.x); continue;
       }
     } else {
       // move one axis at a time; bumping into seaweed on that axis bounces it back
       // (a ball that starts inside seaweed is let out instead of stuck)
       const inWeed = (x, y) => game.walls.some(w => w.owner === foe && circleRectDist(x, y, w) < SLIME_R);
+      const vx0 = s.vx, vy0 = s.vy;
       const nx = s.x + s.vx * dt;
       if (inWeed(nx, s.y) && !inWeed(s.x, s.y)) s.vx = -s.vx; else s.x = nx;
       const ny = s.y + s.vy * dt;
@@ -688,10 +818,11 @@ function update(dt) {
       if (s.x > maxX) { s.x = maxX; s.vx = -Math.abs(s.vx); }
       if (s.y < SLIME_R) { s.y = SLIME_R; s.vy = Math.abs(s.vy); }
       if (s.y > H - SLIME_R) { s.y = H - SLIME_R; s.vy = -Math.abs(s.vy); }
+      if (s.vx !== vx0 || s.vy !== vy0) sfx('boing', s.x);
     }
     const victim = game.players[OTHER[s.owner]];
     if (victim.alive && victim.protect <= 0 &&
-        touchesCircle(victim, s.x, s.y, SLIME_R)) kill(victim);
+        touchesCircle(victim, s.x, s.y, SLIME_R)) { kill(victim); sfx('slimed', victim.x); }
   }
 }
 
@@ -879,6 +1010,7 @@ function endGame(team) {
   winner = team;
   series[team]++;
   state = 'over';
+  sfx(players1 && team === 'orange' ? 'lose' : 'win');
 }
 
 // ===================== Title-screen ambience =====================
@@ -1267,6 +1399,9 @@ function drawTitle() {
   centerText('Beluga Capture', UI_W / 2, 46, 'bold 50px ' + FONT, '#fff');
   ctx.restore();
   centerText('Capture The Fish + Defend Your Pod', UI_W / 2, 80, '600 17px ' + FONT, 'rgba(255,255,255,0.95)');
+  { const S = TITLE_SOUND, d = S.r * 2;
+    whiteBox(S.x, S.y, d, d, S.r, hoverTitle === 'sound' ? 1 : 0.9);
+    drawSpeaker(S.x + S.r, S.y + S.r, 0.8); }
 
   // One player / two players picker (+ difficulty)
   for (const b of titleButtons()) {
@@ -1453,6 +1588,7 @@ function topButtons() {
     { id: 'pause', x: MID - BTN_GAP / 2 - BTN_W, y: BTN_Y, w: BTN_W, h: BTN_H,
       label: state === 'paused' ? 'Resume' : 'Pause' },
     { id: 'restart', x: MID + BTN_GAP / 2, y: BTN_Y, w: BTN_W, h: BTN_H, label: 'Restart' },
+    { id: 'sound', x: MID + BTN_GAP * 1.5 + BTN_W, y: BTN_Y, w: BTN_H, h: BTN_H, label: '' },
   ];
 }
 let hoverBtn = null;
@@ -1468,6 +1604,7 @@ function drawTopButtons() {
     // icon
     const ix = b.x + 26, iy = b.y + b.h / 2;
     ctx.fillStyle = '#0d2236'; ctx.strokeStyle = '#0d2236';
+    if (b.id === 'sound') { drawSpeaker(b.x + b.w / 2, iy, 1); continue; }
     if (b.id === 'pause' && state === 'paused') {          // play triangle
       ctx.beginPath(); ctx.moveTo(ix - 6, iy - 8); ctx.lineTo(ix + 8, iy); ctx.lineTo(ix - 6, iy + 8);
       ctx.closePath(); ctx.fill();
@@ -1485,6 +1622,24 @@ function drawTopButtons() {
     ctx.fillText(b.label, b.x + 46, iy + 1);
   }
 }
+// speaker icon (with sound waves, or a cross when muted), centered at x, y
+function drawSpeaker(x, y, k) {
+  ctx.save();
+  ctx.translate(x, y); ctx.scale(k, k);
+  ctx.fillStyle = '#0d2236'; ctx.strokeStyle = '#0d2236'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-10, -4); ctx.lineTo(-5, -4); ctx.lineTo(1, -10); ctx.lineTo(1, 10); ctx.lineTo(-5, 4); ctx.lineTo(-10, 4);
+  ctx.closePath(); ctx.fill();
+  if (muted) {
+    ctx.beginPath(); ctx.moveTo(5, -5); ctx.lineTo(13, 5); ctx.moveTo(13, -5); ctx.lineTo(5, 5); ctx.stroke();
+  } else {
+    ctx.beginPath(); ctx.arc(2, 0, 6, -0.9, 0.9); ctx.stroke();
+    ctx.beginPath(); ctx.arc(2, 0, 11, -0.9, 0.9); ctx.stroke();
+  }
+  ctx.restore();
+}
+// the sound button on the title screen (title-frame units)
+const TITLE_SOUND = { x: UI_W - 46, y: 14, r: 17 };
+
 function canvasPoint(e) {
   const r = canvas.getBoundingClientRect();
   return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
@@ -1511,6 +1666,7 @@ let hoverTitle = null;
 function titleButtonAt(e) {
   if (state !== 'title') return null;
   const c = canvasPoint(e), x = c.x * UI_W / W, y = c.y * UI_H / H;
+  if (Math.hypot(x - TITLE_SOUND.x - TITLE_SOUND.r, y - TITLE_SOUND.y - TITLE_SOUND.r) <= TITLE_SOUND.r + 4) return { id: 'sound' };
   const b = titleButtons().find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
   return b ? { id: b.id, right: x > b.x + b.w / 2 } : null;
 }
@@ -1523,14 +1679,16 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('click', (e) => {
   const tb = titleButtonAt(e);
   if (tb) {
-    if (tb.id === 'p1') players1 = true;
-    else if (tb.id === 'p2') players1 = false;
+    if (tb.id === 'p1') { players1 = true; sfx('click'); }
+    else if (tb.id === 'p2') { players1 = false; sfx('click'); }
     else if (tb.id === 'level') changeLevel(tb.right ? 1 : -1);
+    else if (tb.id === 'sound') setMuted(!muted);
     return;
   }
   const id = buttonAt(e);
-  if (id === 'pause') state = state === 'paused' ? 'playing' : 'paused';
+  if (id === 'pause') { state = state === 'paused' ? 'playing' : 'paused'; sfx(state === 'paused' ? 'pause' : 'resume'); }
   else if (id === 'restart') startGame();   // fresh game, series score kept
+  else if (id === 'sound') setMuted(!muted);
   if (id) { keys.clear(); hoverBtn = buttonAt(e); }
 });
 
