@@ -1574,27 +1574,40 @@ function drawOver() {
   ctx.save();
   ctx.scale(W / UI_W, H / UI_H);
   const loser = OTHER[winner];
-  const wx = winner === 'blue' ? 230 : 570, lx = winner === 'blue' ? 590 : 210;
   ctx.save();
   ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 10;
   const banner = players1 && winner === 'blue' ? 'You win!' : `${displayName(winner)} wins!`;
-  centerText(banner, wx, 92, `bold ${banner.length > 10 ? 42 : 52}px ` + FONT, COLORS[winner]);
+  centerText(banner, UI_W / 2, 38, 'bold 50px ' + FONT, COLORS[winner]);
   ctx.restore();
-  centerText(displayName(loser), lx, 80, 'bold 18px ' + FONT, COLORS[loser]);
-  centerText('Better luck next time', lx, 104, '20px ' + FONT, COLORS[loser]);
+
+  // the winner: a huge beluga, bobbing and wiggling, with sparkles around it
+  const t = realTime, bw = 210, by = 145 + Math.sin(t * 2.4) * 4;
+  for (let i = 0; i < 10; i++) {
+    const ang = i / 10 * Math.PI * 2 + t * 0.35;
+    const sx = UI_W / 2 + Math.cos(ang) * 150, sy = by + Math.sin(ang) * 72;
+    const k = 0.5 + 0.5 * Math.sin(t * 5 + i * 1.9);
+    drawSparkle(sx, sy, 4 + 6 * k, i % 2 ? '#ffffff' : COLORS[winner], 0.35 + 0.65 * k);
+  }
+  ctx.save();
+  ctx.translate(UI_W / 2, by);
+  ctx.rotate(Math.sin(t * 3.1) * 0.06);
+  ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 16;
+  drawSprite('beluga-' + winner, 0, 0, bw, winner === 'orange', fallbackBeluga, winner);
+  ctx.restore();
+  centerText(`${displayName(loser)} · better luck next time`, UI_W / 2, 234, '600 16px ' + FONT, COLORS[loser]);
 
   // Stats table
   const cols = ['Fish caught', 'Fish rescued', 'Shells', 'Seaweed placed', 'Knocked out'];
   const keysS = ['caught', 'rescued', 'shells', 'seaweed', 'ko'];
-  const tx = 110, tw = 580, ty = 160;
+  const tx = 110, tw = 580, ty = 250;
   ctx.fillStyle = 'rgba(5,30,50,0.7)';
-  roundRect(tx, ty, tw, 112, 12); ctx.fill();
+  roundRect(tx, ty, tw, 96, 12); ctx.fill();
   const colX = (i) => tx + 150 + i * 92;
   ctx.font = 'bold 12px ' + FONT; ctx.fillStyle = 'rgba(255,255,255,0.75)';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  cols.forEach((c, i) => ctx.fillText(c, colX(i), ty + 22));
+  cols.forEach((c, i) => ctx.fillText(c, colX(i), ty + 20));
   ['blue', 'orange'].forEach((team, r) => {
-    const ry = ty + 56 + r * 32;
+    const ry = ty + 48 + r * 28;
     ctx.font = 'bold 16px ' + FONT; ctx.fillStyle = COLORS[team];
     ctx.textAlign = 'left'; ctx.fillText(displayName(team), tx + 22, ry);
     ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = '16px ' + FONT;
@@ -1609,7 +1622,7 @@ function drawOver() {
   let sx = UI_W / 2 - total / 2;
   ctx.textAlign = 'left';
   for (const [s, c] of [[s1, '#fff'], [s2, COLORS.blue], [s3, '#fff'], [s4, COLORS.orange]]) {
-    ctx.fillStyle = c; ctx.fillText(s, sx, 312); sx += ctx.measureText(s).width;
+    ctx.fillStyle = c; ctx.fillText(s, sx, 368); sx += ctx.measureText(s).width;
   }
 
   // Options
@@ -1618,12 +1631,25 @@ function drawOver() {
     ctx.save();
     ctx.globalAlpha = a;
     ctx.fillStyle = 'rgba(255,255,255,0.14)';
-    roundRect(x - 110, 360, 220, 64, 12); ctx.fill();
+    roundRect(x - 110, 392, 220, 60, 12); ctx.fill();
     ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 2; ctx.stroke();
-    centerText(label, x, 383, 'bold 20px ' + FONT, '#fff');
-    centerText(key, x, 406, '13px ' + FONT, 'rgba(255,255,255,0.8)');
+    centerText(label, x, 413, 'bold 20px ' + FONT, '#fff');
+    centerText(key, x, 435, '13px ' + FONT, 'rgba(255,255,255,0.8)');
     ctx.restore();
   }
+  ctx.restore();
+}
+
+// a four-pointed twinkle
+function drawSparkle(x, y, r, color, alpha) {
+  ctx.save();
+  ctx.globalAlpha = alpha; ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4, rr = i % 2 ? r * 0.3 : r;
+    ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+  }
+  ctx.closePath(); ctx.fill();
   ctx.restore();
 }
 
