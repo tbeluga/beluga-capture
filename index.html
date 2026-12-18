@@ -111,7 +111,7 @@
     <ul>
       <li>Steal enemy fish, bring them to your "fish caught" circle.</li>
       <li>Rescue your own fish from the enemy's caught circle and carry them back to your "home fish" circle.</li>
-      <li>Shells only count on the enemy half. Seaweed 2, scissors 4, slime ball 6. The slime ball shoots out of your beluga's head the way it's swimming and bounces off the edges and seaweed.</li>
+      <li>Shells only count on the enemy half. Seaweed 2, scissors 4, slime ball 6. The slime ball shoots out of your beluga's head the way it's swimming. Once it reaches the other team's side it bounces around there (off the edges, their seaweed and the middle line); on your own side it pops if it hits the edge.</li>
       <li>Catch all 5 enemy fish to win. <kbd>Esc</kbd> pauses.</li>
       <li>On the title screen, press <kbd>1</kbd> to play Blue against the computer (WASD or arrows) or <kbd>2</kbd> for two players.</li>
     </ul>
@@ -186,7 +186,7 @@ const CUT_TIME = 1.5;           // seconds of holding the cut key
 const SLIME_R = 16;
 const SLIME_LIFE = 10;          // s before it fades away
 const SLIME_FADE = 2;
-const SLIME_SPEED = 360;        // px/s; shot from the beluga's head, then bounces off the edges and seaweed
+const SLIME_SPEED = 360;        // px/s; shot from the beluga's head, bounces only on the opponent's side
 
 // Misc
 const MAX_DT = 0.05;
@@ -663,18 +663,32 @@ function update(dt) {
     const s = game.slimes[i];
     s.life -= dt;
     if (s.life <= 0) { game.slimes.splice(i, 1); continue; }
-    // move one axis at a time; bumping into seaweed on that axis bounces it back
-    // (a ball that starts inside seaweed is let out instead of trapped)
-    const inWeed = (x, y) => game.walls.some(w => circleRectDist(x, y, w) < SLIME_R);
-    const nx = s.x + s.vx * dt;
-    if (inWeed(nx, s.y) && !inWeed(s.x, s.y)) s.vx = -s.vx; else s.x = nx;
-    const ny = s.y + s.vy * dt;
-    if (inWeed(s.x, ny) && !inWeed(s.x, s.y)) s.vy = -s.vy; else s.y = ny;
-    // bounce off the edges of the board
-    if (s.x < SLIME_R) { s.x = SLIME_R; s.vx = Math.abs(s.vx); }
-    if (s.x > W - SLIME_R) { s.x = W - SLIME_R; s.vx = -Math.abs(s.vx); }
-    if (s.y < SLIME_R) { s.y = SLIME_R; s.vy = Math.abs(s.vy); }
-    if (s.y > H - SLIME_R) { s.y = H - SLIME_R; s.vy = -Math.abs(s.vy); }
+    // It only bounces on the opponent's side. On the shooter's own side it flies straight
+    // (through the shooter's own seaweed) and pops if it reaches the edge of the board.
+    // Once it crosses the middle it is trapped there: it bounces off that side's edges,
+    // that side's seaweed and the middle line.
+    const foe = OTHER[s.owner];
+    if (!s.trapped && onSide(foe, s.x)) s.trapped = true;
+    if (!s.trapped) {
+      s.x += s.vx * dt; s.y += s.vy * dt;
+      if (s.x < SLIME_R || s.x > W - SLIME_R || s.y < SLIME_R || s.y > H - SLIME_R) {
+        game.slimes.splice(i, 1); continue;
+      }
+    } else {
+      // move one axis at a time; bumping into seaweed on that axis bounces it back
+      // (a ball that starts inside seaweed is let out instead of stuck)
+      const inWeed = (x, y) => game.walls.some(w => w.owner === foe && circleRectDist(x, y, w) < SLIME_R);
+      const nx = s.x + s.vx * dt;
+      if (inWeed(nx, s.y) && !inWeed(s.x, s.y)) s.vx = -s.vx; else s.x = nx;
+      const ny = s.y + s.vy * dt;
+      if (inWeed(s.x, ny) && !inWeed(s.x, s.y)) s.vy = -s.vy; else s.y = ny;
+      const minX = foe === 'orange' ? MID + SLIME_R : SLIME_R;
+      const maxX = foe === 'orange' ? W - SLIME_R : MID - SLIME_R;
+      if (s.x < minX) { s.x = minX; s.vx = Math.abs(s.vx); }
+      if (s.x > maxX) { s.x = maxX; s.vx = -Math.abs(s.vx); }
+      if (s.y < SLIME_R) { s.y = SLIME_R; s.vy = Math.abs(s.vy); }
+      if (s.y > H - SLIME_R) { s.y = H - SLIME_R; s.vy = -Math.abs(s.vy); }
+    }
     const victim = game.players[OTHER[s.owner]];
     if (victim.alive && victim.protect <= 0 &&
         touchesCircle(victim, s.x, s.y, SLIME_R)) kill(victim);
