@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap">
-<meta name="claude:search" content="A two-player, same-keyboard capture-the-flag game set in a cartoon ocean, where hand-drawn beluga whales steal each other's fish. Players collect seashells on the enemy side to buy seaweed walls, scissors and bouncing slime balls. Blue plays with WASD and Orange with the arrow keys; the first to catch all five enemy fish wins.">
+<meta name="claude:search" content="A capture-the-flag game set in a cartoon ocean, where hand-drawn beluga whales steal each other's fish. Play alone against a computer opponent with three difficulty levels, or two players on one keyboard. Players collect seashells on the enemy side to buy seaweed walls, scissors and bouncing slime balls; the first to catch all five enemy fish wins.">
 <style>
   :root[data-theme=dark] {
     --bg: #0d1a24 !important;
@@ -113,6 +113,7 @@
       <li>Rescue your own fish from the enemy's caught circle and carry them back to your "home fish" circle.</li>
       <li>Shells only count on the enemy half. Seaweed 2, scissors 4, slime ball 6.</li>
       <li>Catch all 5 enemy fish to win. <kbd>Esc</kbd> pauses.</li>
+      <li>On the title screen, press <kbd>1</kbd> to play Blue against the computer (WASD or arrows) or <kbd>2</kbd> for two players.</li>
     </ul>
   </section>
 </div>
@@ -198,6 +199,16 @@ const SEAWEED_COLORS = { blue: ['#1f8a4c', '#4cc274'], orange: ['#4e8a1f', '#8fd
 const TEAM_NAME = { blue: 'Blue', orange: 'Orange' };
 const OTHER = { blue: 'orange', orange: 'blue' };
 
+// Computer opponent (one-player mode: you are Blue, the computer is Orange)
+const AI_LEVELS = {
+  //        speed = share of BELUGA_SPEED, think = seconds between decisions,
+  //        evade = how far away it starts dodging you, buyRate = purchases per second when affordable
+  easy:   { label: 'Easy',   speed: 0.72, think: 0.45, evade: 120, buyRate: 0.25, patience: 3.5 },
+  normal: { label: 'Normal', speed: 0.86, think: 0.26, evade: 170, buyRate: 0.6,  patience: 2.2 },
+  hard:   { label: 'Hard',   speed: 1.0,  think: 0.14, evade: 220, buyRate: 1.4,  patience: 1.2 },
+};
+const AI_ORDER = ['easy', 'normal', 'hard'];
+
 const CONTROLS = {
   blue:   { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD',
             seaweed: 'KeyQ', scissors: 'KeyE', cut: 'KeyF', slime: 'KeyR',
@@ -276,6 +287,12 @@ let game = null;
 let winner = null;
 const series = { blue: 0, orange: 0 };
 const keys = new Set();
+let players1 = true;          // true: one player vs the computer, false: two players
+let aiLevel = 'normal';
+// In one-player mode Blue can use either set of keys.
+const controlSets = (p) => (p.ai ? [] : (players1 && p.team === 'blue') ? [CONTROLS.blue, CONTROLS.orange] : [p.ctl]);
+const holding = (p, action) => controlSets(p).some(c => keys.has(c[action]));
+const displayName = (team) => players1 ? (team === 'blue' ? 'You' : 'Computer') : TEAM_NAME[team];
 
 function makePlayer(team) {
   return {
@@ -286,6 +303,7 @@ function makePlayer(team) {
     shells: 0, scissors: false,
     carry: null, cutT: 0, cutTarget: null, cutCandidate: null,
     ctl: CONTROLS[team],
+    ai: null,
     stats: { caught: 0, rescued: 0, shells: 0, seaweed: 0, ko: 0 },
   };
 }
@@ -304,6 +322,7 @@ function newGame() {
     shellTimer: 0, shellSide: 'left',
     score: { blue: 0, orange: 0 },
   };
+  if (players1) game.players.orange.ai = makeAI();
 }
 
 function startGame() { newGame(); winner = null; state = 'playing'; }
@@ -315,14 +334,21 @@ window.addEventListener('keydown', (e) => {
   if (PREVENT.has(e.code)) e.preventDefault();
   keys.add(e.code);
   if (state === 'title') {
-    if (e.code === 'Space' && !e.repeat) startGame();
+    if (e.repeat) return;
+    if (e.code === 'Space') startGame();
+    else if (e.code === 'Digit1' || e.code === 'Numpad1') players1 = true;
+    else if (e.code === 'Digit2' || e.code === 'Numpad2') players1 = false;
+    else if (players1 && (e.code === 'ArrowLeft' || e.code === 'KeyA')) changeLevel(-1);
+    else if (players1 && (e.code === 'ArrowRight' || e.code === 'KeyD')) changeLevel(1);
   } else if (state === 'playing') {
     if (e.code === 'Escape') { state = 'paused'; return; }
     if (e.repeat) return;
     for (const p of Object.values(game.players)) {
-      if (e.code === p.ctl.seaweed) buySeaweed(p);
-      else if (e.code === p.ctl.scissors) buyScissors(p);
-      else if (e.code === p.ctl.slime) buySlime(p);
+      for (const c of controlSets(p)) {
+        if (e.code === c.seaweed) buySeaweed(p);
+        else if (e.code === c.scissors) buyScissors(p);
+        else if (e.code === c.slime) buySlime(p);
+      }
     }
   } else if (state === 'paused') {
     if (e.code === 'Escape' && !e.repeat) state = 'playing';
@@ -333,6 +359,10 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('keyup', (e) => { keys.delete(e.code); });
+function changeLevel(step) {
+  const i = clamp(AI_ORDER.indexOf(aiLevel) + step, 0, AI_ORDER.length - 1);
+  aiLevel = AI_ORDER[i];
+}
 window.addEventListener('blur', () => keys.clear());
 
 // ===================== Purchases =====================
@@ -418,18 +448,23 @@ function updatePlayer(p, dt) {
   p.protect = Math.max(0, p.protect - dt);
 
   // Movement, normalized, resolved per axis
-  const c = p.ctl;
-  let dx = (keys.has(c.right) ? 1 : 0) - (keys.has(c.left) ? 1 : 0);
-  let dy = (keys.has(c.down) ? 1 : 0) - (keys.has(c.up) ? 1 : 0);
-  if (dx || dy) {
+  let dx, dy, speed = BELUGA_SPEED;
+  if (p.ai) {
+    dx = p.ai.input.dx; dy = p.ai.input.dy;
+    speed *= AI_LEVELS[aiLevel].speed;
+  } else {
+    dx = (holding(p, 'right') ? 1 : 0) - (holding(p, 'left') ? 1 : 0);
+    dy = (holding(p, 'down') ? 1 : 0) - (holding(p, 'up') ? 1 : 0);
+  }
+  if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
     if (Math.abs(dx) >= Math.abs(dy)) p.facing = dx > 0 ? 'right' : 'left';
     else p.facing = dy > 0 ? 'down' : 'up';
     if (dx) p.lastH = dx > 0 ? 'right' : 'left';
     const len = Math.hypot(dx, dy);
     dx /= len; dy /= len;
-    const nx = clamp(p.x + dx * BELUGA_SPEED * dt, BELUGA_R, W - BELUGA_R);
+    const nx = clamp(p.x + dx * speed * dt, BELUGA_R, W - BELUGA_R);
     if (!blocked(p, nx, p.y)) p.x = nx;
-    const ny = clamp(p.y + dy * BELUGA_SPEED * dt, BELUGA_R, H - BELUGA_R);
+    const ny = clamp(p.y + dy * speed * dt, BELUGA_R, H - BELUGA_R);
     if (!blocked(p, p.x, ny)) p.y = ny;
   }
 
@@ -478,7 +513,8 @@ function updatePlayer(p, dt) {
     }
   }
   p.cutCandidate = best;   // drawn as a highlight + "hold key" hint
-  if (p.scissors && keys.has(c.cut)) {
+  const cutHeld = p.ai ? p.ai.input.cut : holding(p, 'cut');
+  if (p.scissors && cutHeld) {
     if (best) {
       if (best === p.cutTarget) p.cutT += dt;
       else { p.cutTarget = best; p.cutT = dt; }
@@ -493,6 +529,7 @@ function updatePlayer(p, dt) {
 function update(dt) {
   game.time += dt;
   const { blue, orange } = game.players;
+  for (const p of [blue, orange]) if (p.ai) aiUpdate(p, dt);
   updatePlayer(blue, dt);
   if (state !== 'playing') return;
   updatePlayer(orange, dt);
@@ -536,6 +573,171 @@ function update(dt) {
     const victim = game.players[OTHER[s.owner]];
     if (victim.alive && victim.protect <= 0 &&
         dist(victim.x, victim.y, s.x, s.y) < SLIME_R + BELUGA_R) kill(victim);
+  }
+}
+
+// ===================== Computer opponent =====================
+function makeAI() {
+  return {
+    input: { dx: 0, dy: 0, cut: false },
+    goal: { x: W - 200, y: H / 2 }, mode: 'attack',
+    thinkT: 0.4, lastPos: null, stuckT: 0,
+    detourT: 0, detour: { x: 0, y: 0 },
+    cutting: false, waitT: 0, seaweedCD: 4,
+    prevEnemy: null, enemyVel: { x: 0, y: 0 },
+  };
+}
+
+function aiUpdate(p, dt) {
+  const ai = p.ai, cfg = AI_LEVELS[aiLevel], e = game.players[OTHER[p.team]];
+  // smoothed estimate of the opponent's velocity, used to lead the chase
+  if (ai.prevEnemy && e.alive) {
+    const k = Math.min(1, dt * 6), inv = 1 / Math.max(dt, 1e-3);
+    ai.enemyVel.x += ((e.x - ai.prevEnemy.x) * inv - ai.enemyVel.x) * k;
+    ai.enemyVel.y += ((e.y - ai.prevEnemy.y) * inv - ai.enemyVel.y) * k;
+  }
+  ai.prevEnemy = { x: e.x, y: e.y };
+
+  if (!p.alive) {
+    ai.input = { dx: 0, dy: 0, cut: false };
+    ai.lastPos = null; ai.cutting = false; ai.detourT = 0;
+    return;
+  }
+  ai.seaweedCD -= dt;
+  ai.thinkT -= dt;
+  if (ai.thinkT <= 0) {
+    const interval = cfg.think * rand(0.8, 1.2);
+    aiThink(p, e, cfg, interval);
+    ai.thinkT = interval;
+  }
+
+  if (ai.cutting) { ai.input = { dx: 0, dy: 0, cut: true }; return; }
+
+  // steer toward the goal
+  let dx = ai.goal.x - p.x, dy = ai.goal.y - p.y;
+  const gd = Math.hypot(dx, dy);
+  if (gd > 6) { dx /= gd; dy /= gd; } else { dx = 0; dy = 0; }
+
+  // dodge the opponent while we could be tagged (on their side, or about to cross)
+  const exposed = p.team === 'orange' ? p.x < MID + 40 : p.x > MID - 40;
+  if (exposed && ai.mode !== 'defend' && e.alive && onOwnHalf(e)) {
+    const d = Math.max(1, dist(p.x, p.y, e.x, e.y));
+    if (d < cfg.evade) {
+      const w = ((cfg.evade - d) / cfg.evade) * 2.4;
+      dx += (p.x - e.x) / d * w; dy += (p.y - e.y) / d * w;
+    }
+  }
+  // stay away from the opponent's slime balls
+  if (p.protect <= 0) {
+    for (const s of game.slimes) {
+      if (s.owner === p.team) continue;
+      const d = Math.max(1, dist(p.x, p.y, s.x, s.y));
+      if (d < 130) { const w = (130 - d) / 130 * 2.6; dx += (p.x - s.x) / d * w; dy += (p.y - s.y) / d * w; }
+    }
+  }
+  // side-step around seaweed that is in the way
+  if (ai.detourT > 0) {
+    ai.detourT -= dt;
+    dx = dx * 0.3 + ai.detour.x; dy = dy * 0.3 + ai.detour.y;
+  }
+  const len = Math.hypot(dx, dy);
+  ai.input = len > 0.05 ? { dx: dx / len, dy: dy / len, cut: false } : { dx: 0, dy: 0, cut: false };
+}
+
+function aiThink(p, e, cfg, interval) {
+  const ai = p.ai;
+  const homeX = CIRCLE_X[p.team];
+  const myHalf = (x) => onSide(p.team, x);
+  const chance = (ratePerSec) => Math.random() < ratePerSec * interval;
+
+  // --- stuck against seaweed? cut it, buy scissors, or go around ---
+  const wanted = Math.hypot(ai.input.dx, ai.input.dy) > 0.5;
+  if (ai.lastPos && wanted && !ai.cutting) {
+    const moved = dist(p.x, p.y, ai.lastPos.x, ai.lastPos.y);
+    ai.stuckT = moved < BELUGA_SPEED * cfg.speed * interval * 0.3 ? ai.stuckT + interval : 0;
+  } else if (!wanted) ai.stuckT = 0;
+  ai.lastPos = { x: p.x, y: p.y };
+  if (ai.cutting) {
+    if (!p.scissors || !p.cutCandidate) ai.cutting = false;
+    else return;
+  }
+  if (ai.stuckT >= 0.4) {
+    ai.stuckT = 0;
+    const wallNear = game.walls.some(w => w.owner !== p.team && circleRectDist(p.x, p.y, w) <= CUT_RANGE);
+    if (wallNear && !p.scissors && p.shells >= COST_SCISSORS && Math.random() < 0.7) buyScissors(p);
+    if (p.scissors && wallNear) { ai.cutting = true; return; }
+    const gx = ai.goal.x - p.x, gy = ai.goal.y - p.y, gl = Math.max(1, Math.hypot(gx, gy));
+    const side = Math.random() < 0.5 ? 1 : -1;
+    ai.detour = { x: -gy / gl * side, y: gx / gl * side };
+    ai.detourT = rand(0.5, 0.9);
+  }
+
+  // --- where to go ---
+  const intruder = e.alive && myHalf(e.x);
+  const threat = intruder && (e.carry || dist(e.x, e.y, homeX, HOME_Y) < 300 ||
+                              dist(e.x, e.y, homeX, CAUGHT_Y) < 300 || dist(p.x, p.y, e.x, e.y) < 300);
+  const myFishTargets = game.fish.filter(f => f.circle && f.circle.team === e.team);
+  const nearest = (list, posOf) => {
+    let best = null, bd = Infinity;
+    for (const it of list) { const q = posOf(it); const d = dist(p.x, p.y, q.x, q.y); if (d < bd) { bd = d; best = it; } }
+    return best ? { item: best, d: bd, pos: posOf(best) } : null;
+  };
+  const target = (() => {
+    const rescues = myFishTargets.filter(f => f.team === p.team);
+    const pool = rescues.length && (game.score[e.team] >= 2 || Math.random() < 0.6) ? rescues : myFishTargets;
+    return nearest(pool, f => slotPos(f.circle, f.n));
+  })();
+  const almostThere = target && !myHalf(p.x) && target.d < 150;
+
+  if (p.carry) {
+    ai.mode = 'deliver';
+    ai.goal = { x: homeX, y: p.carry.team === p.team ? HOME_Y : CAUGHT_Y };
+  } else if (threat && !almostThere) {
+    ai.mode = 'defend';
+    const lead = e.carry ? 0.35 : 0.25;
+    let gx = e.x + ai.enemyVel.x * lead, gy = e.y + ai.enemyVel.y * lead;
+    // never step onto the opponent's half while defending (tags only count on our side)
+    gx = p.team === 'orange' ? Math.max(gx, MID + 4) : Math.min(gx, MID - 4);
+    ai.goal = { x: gx, y: clamp(gy, BELUGA_R, H - BELUGA_R) };
+  } else {
+    ai.mode = 'attack';
+    // grab nearby shells on the enemy side first
+    const shell = nearest(game.shells.filter(s => !myHalf(s.x)), s => s);
+    const guardNearTarget = target && e.alive && myHalf(e.x) === false &&
+                            dist(e.x, e.y, target.pos.x, target.pos.y) < 140;
+    if (shell && (shell.d < 170 || (p.shells < COST_SLIME && shell.d < 380 && !guardNearTarget)) &&
+        dist(e.x, e.y, shell.pos.x, shell.pos.y) > 120) {
+      ai.goal = { x: shell.pos.x, y: shell.pos.y };
+    } else if (target) {
+      if (guardNearTarget && ai.waitT < cfg.patience) {
+        // wait near the middle, on the far side from the guard, then try anyway
+        ai.waitT += interval;
+        const y = e.y < H / 2 ? rand(H * 0.6, H * 0.85) : rand(H * 0.15, H * 0.4);
+        if (ai.waitT <= interval * 1.5 || dist(p.x, p.y, ai.goal.x, ai.goal.y) < 30)
+          ai.goal = { x: p.team === 'orange' ? MID + 60 : MID - 60, y };
+      } else {
+        if (!guardNearTarget) ai.waitT = 0;
+        ai.goal = { x: target.pos.x, y: target.pos.y };
+      }
+    } else {
+      ai.goal = { x: homeX + (p.team === 'orange' ? -160 : 160), y: H / 2 };
+    }
+  }
+
+  // --- spending shells ---
+  if (p.shells >= COST_SLIME && !game.slimes.some(s => s.owner === p.team) &&
+      e.alive && onOwnHalf(e) && chance(cfg.buyRate)) {
+    buySlime(p);
+  } else if (p.shells >= COST_SEAWEED && ai.seaweedCD <= 0 && myHalf(p.x) && !p.carry &&
+             Math.abs(p.x - MID) > 70 && Math.abs(p.x - homeX) > 140 &&
+             game.walls.filter(w => w.owner === p.team).length < 4 &&
+             (p.shells >= COST_SLIME + COST_SEAWEED || ai.mode === 'defend') && chance(cfg.buyRate * 0.5)) {
+    const was = p.facing;
+    p.facing = p.team === 'orange' ? 'left' : 'right';   // wall faces the opponent's side
+    const before = game.walls.length;
+    buySeaweed(p);
+    if (game.walls.length > before) ai.seaweedCD = rand(5, 9);
+    else p.facing = was;
   }
 }
 
@@ -841,6 +1043,16 @@ function drawHUD() {
     ctx.fillStyle = '#14324a';
     ctx.fillText(`🐚 ${p.shells}   🐟 ${game.score[team]}/${WIN_COUNT}${p.scissors ? '  ✂️' : ''}`, x + 12, y + 20);
     ctx.fillStyle = COLORS[team]; ctx.globalAlpha = 0.45; ctx.fillRect(x + 10, y + 37, pw - 20, 2); ctx.globalAlpha = 1;
+    // name tag under the panel in one-player mode
+    if (players1) {
+      const tag = p.ai ? `Computer · ${AI_LEVELS[aiLevel].label}` : 'You';
+      ctx.font = '700 14px ' + FONT;
+      const tw = ctx.measureText(tag).width + 20;
+      const tx = team === 'blue' ? x : x + pw - tw;
+      ctx.fillStyle = COLORS[team]; roundRect(tx, y + ph + 6, tw, 22, 11); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(tag, tx + tw / 2, y + ph + 18);
+      ctx.textAlign = 'left'; ctx.font = '700 20px ' + FONT;
+    }
     const L = p.ctl.labels;
     const items = [
       [L.seaweed, 'Seaweed', COST_SEAWEED, game.walls.filter(w => w.owner === team).length < SEAWEED_MAX],
@@ -853,7 +1065,7 @@ function drawHUD() {
       ctx.globalAlpha = p.shells >= cost && avail ? 1 : 0.4;
       ctx.fillStyle = '#0d2236';
       ctx.textAlign = 'left';
-      ctx.fillText(`[${key}] ${name}`, x + 12, ly);
+      ctx.fillText(p.ai ? name : `[${key}] ${name}`, x + 12, ly);
       ctx.textAlign = 'right';
       ctx.fillText(`${cost} 🐚`, x + pw - 12, ly);
       ctx.globalAlpha = 1;
@@ -908,13 +1120,32 @@ function drawTitle() {
   ctx.scale(W / UI_W, H / UI_H);
   ctx.save();
   ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 8;
-  centerText('Beluga Capture', UI_W / 2, 52, 'bold 50px ' + FONT, '#fff');
+  centerText('Beluga Capture', UI_W / 2, 46, 'bold 50px ' + FONT, '#fff');
   ctx.restore();
-  centerText('Capture The Fish + Defend Your Pod', UI_W / 2, 88, '600 17px ' + FONT, 'rgba(255,255,255,0.95)');
+  centerText('Capture The Fish + Defend Your Pod', UI_W / 2, 80, '600 17px ' + FONT, 'rgba(255,255,255,0.95)');
+
+  // One player / two players picker (+ difficulty)
+  for (const b of titleButtons()) {
+    const hover = hoverTitle === b.id;
+    ctx.fillStyle = b.active ? '#ffffff' : hover ? 'rgba(255,255,255,0.32)' : 'rgba(255,255,255,0.18)';
+    roundRect(b.x, b.y, b.w, b.h, b.h / 2); ctx.fill();
+    ctx.strokeStyle = b.active ? '#ffffff' : 'rgba(255,255,255,0.7)'; ctx.lineWidth = 2; ctx.stroke();
+    const ink = b.active ? '#0d2236' : '#fff';
+    if (b.id === 'level') {
+      ctx.fillStyle = ink;
+      for (const [ax, dir, on] of [[b.x + 18, -1, aiLevel !== AI_ORDER[0]], [b.x + b.w - 18, 1, aiLevel !== AI_ORDER[AI_ORDER.length - 1]]]) {
+        ctx.globalAlpha = on ? 1 : 0.3;
+        ctx.beginPath(); ctx.moveTo(ax + 5 * dir, b.y + b.h / 2);
+        ctx.lineTo(ax - 4 * dir, b.y + b.h / 2 - 7); ctx.lineTo(ax - 4 * dir, b.y + b.h / 2 + 7); ctx.closePath(); ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+    centerText(b.label, b.x + b.w / 2, b.y + b.h / 2 + 1, '700 15px ' + FONT, ink);
+  }
 
   // Player cards
   for (const team of ['blue', 'orange']) {
-    const cw = 250, chh = 150, cx = team === 'blue' ? UI_W / 2 - cw - 12 : UI_W / 2 + 12, cy = 108;
+    const cw = 250, chh = 132, cx = team === 'blue' ? UI_W / 2 - cw - 12 : UI_W / 2 + 12, cy = 148;
     ctx.fillStyle = 'rgba(5,30,50,0.62)';
     roundRect(cx, cy, cw, chh, 12); ctx.fill();
     ctx.strokeStyle = COLORS[team]; ctx.lineWidth = 3; ctx.stroke();
@@ -924,13 +1155,19 @@ function drawTitle() {
     drawSprite('beluga-' + team, bx, cy + chh / 2 + bob, TITLE_BELUGA_W, team === 'orange', fallbackBeluga, team);
     ctx.font = 'bold 18px ' + FONT; ctx.fillStyle = COLORS[team];
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.fillText(`${TEAM_NAME[team]} · Player ${team === 'blue' ? 1 : 2}`, cx + 16, cy + 24);
-    const L = CONTROLS[team].labels;
-    const rows = [['Move', L.move], ['Seaweed', L.seaweed], ['Scissors', L.scissors],
-                  ['Cut (hold)', L.cut], ['Slime ball', L.slime]];
+    const who = players1 ? (team === 'blue' ? 'You' : 'Computer') : `Player ${team === 'blue' ? 1 : 2}`;
+    ctx.fillText(`${TEAM_NAME[team]} · ${who}`, cx + 16, cy + 22);
+    const L = CONTROLS[team].labels, O = CONTROLS.orange.labels;
+    const rows = !players1
+      ? [['Move', L.move], ['Seaweed', L.seaweed], ['Scissors', L.scissors], ['Cut (hold)', L.cut], ['Slime ball', L.slime]]
+      : team === 'blue'
+        ? [['Move', 'WASD or arrows'], ['Seaweed', `${L.seaweed} or ${O.seaweed}`], ['Scissors', `${L.scissors} or ${O.scissors}`],
+           ['Cut (hold)', `${L.cut} or ${O.cut}`], ['Slime ball', `${L.slime} or ${O.slime}`]]
+        : [['Difficulty', AI_LEVELS[aiLevel].label], ['Change it', '← / → keys'], ['Steals and rescues fish', ''],
+           ['Guards its own side', ''], ['Buys seaweed and slime', '']];
     ctx.font = '13px ' + FONT;
     rows.forEach(([a, b], i) => {
-      const ry = cy + 54 + i * 19;
+      const ry = cy + 46 + i * 18;
       ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.textAlign = 'left'; ctx.fillText(a, cx + 16, ry);
       ctx.fillStyle = '#fff'; ctx.textAlign = 'right';
       ctx.font = 'bold 14px ' + FONT; ctx.fillText(b, cx + cw - 16, ry);
@@ -939,10 +1176,10 @@ function drawTitle() {
   }
 
   // How to play
-  const hx = UI_W / 2 - 262, hy = 272, hw = 524, hh = 138;
+  const hx = UI_W / 2 - 262, hy = 292, hw = 524, hh = 126;
   ctx.fillStyle = 'rgba(5,30,50,0.62)';
   roundRect(hx, hy, hw, hh, 12); ctx.fill();
-  centerText('How to play', UI_W / 2, hy + 16, 'bold 14px ' + FONT, '#fff');
+  centerText('How to play', UI_W / 2, hy + 15, 'bold 14px ' + FONT, '#fff');
   const lines = [
     '🐟  Steal the other team\'s fish and carry them to your "fish caught" circle.',
     '🛟  Rescue your captured fish and carry them back to your "home fish" circle.',
@@ -952,12 +1189,12 @@ function drawTitle() {
   ];
   ctx.font = '13px ' + FONT; ctx.fillStyle = 'rgba(255,255,255,0.92)';
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  lines.forEach((l, i) => ctx.fillText(l, hx + 18, hy + 40 + i * 21));
+  lines.forEach((l, i) => ctx.fillText(l, hx + 18, hy + 37 + i * 19));
 
   const pulse = 0.55 + 0.45 * Math.sin(t * 4);
   ctx.save();
   ctx.globalAlpha = pulse;
-  centerText('Press Space to start', UI_W / 2, 444, 'bold 24px ' + FONT, '#fff');
+  centerText('Press Space to start', UI_W / 2, 450, 'bold 24px ' + FONT, '#fff');
   ctx.restore();
   ctx.restore();
 }
@@ -976,9 +1213,10 @@ function drawOver() {
   const wx = winner === 'blue' ? 230 : 570, lx = winner === 'blue' ? 590 : 210;
   ctx.save();
   ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 10;
-  centerText(`${TEAM_NAME[winner]} wins!`, wx, 92, 'bold 52px ' + FONT, COLORS[winner]);
+  const banner = players1 && winner === 'blue' ? 'You win!' : `${displayName(winner)} wins!`;
+  centerText(banner, wx, 92, `bold ${banner.length > 10 ? 42 : 52}px ` + FONT, COLORS[winner]);
   ctx.restore();
-  centerText(TEAM_NAME[loser], lx, 80, 'bold 18px ' + FONT, COLORS[loser]);
+  centerText(displayName(loser), lx, 80, 'bold 18px ' + FONT, COLORS[loser]);
   centerText('Better luck next time', lx, 104, '20px ' + FONT, COLORS[loser]);
 
   // Stats table
@@ -994,14 +1232,14 @@ function drawOver() {
   ['blue', 'orange'].forEach((team, r) => {
     const ry = ty + 56 + r * 32;
     ctx.font = 'bold 16px ' + FONT; ctx.fillStyle = COLORS[team];
-    ctx.textAlign = 'left'; ctx.fillText(TEAM_NAME[team], tx + 22, ry);
+    ctx.textAlign = 'left'; ctx.fillText(displayName(team), tx + 22, ry);
     ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = '16px ' + FONT;
     keysS.forEach((k, i) => ctx.fillText(String(game.players[team].stats[k]), colX(i), ry));
   });
 
   // Series
   ctx.textAlign = 'center';
-  const s1 = `Series:  `, s2 = `Blue ${series.blue}`, s3 = `,  `, s4 = `Orange ${series.orange}`;
+  const s1 = `Series:  `, s2 = `${displayName('blue')} ${series.blue}`, s3 = `,  `, s4 = `${displayName('orange')} ${series.orange}`;
   ctx.font = 'bold 20px ' + FONT;
   const total = [s1, s2, s3, s4].reduce((a, s) => a + ctx.measureText(s).width, 0);
   let sx = UI_W / 2 - total / 2;
@@ -1083,11 +1321,39 @@ function buttonAt(e) {
   const b = topButtons().find(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h);
   return b ? b.id : null;
 }
+// Title-screen picker, laid out in the 800x480 title frame
+function titleButtons() {
+  const y = 98, h = 34, gap = 10;
+  const items = [
+    { id: 'p1', w: 172, label: '1 · One player', active: players1 },
+    { id: 'p2', w: 172, label: '2 · Two players', active: !players1 },
+  ];
+  if (players1) items.push({ id: 'level', w: 190, label: `Computer: ${AI_LEVELS[aiLevel].label}`, active: false });
+  let x = UI_W / 2 - (items.reduce((a, b) => a + b.w, 0) + gap * (items.length - 1)) / 2;
+  for (const b of items) { b.x = x; b.y = y; b.h = h; x += b.w + gap; }
+  return items;
+}
+let hoverTitle = null;
+function titleButtonAt(e) {
+  if (state !== 'title') return null;
+  const c = canvasPoint(e), x = c.x * UI_W / W, y = c.y * UI_H / H;
+  const b = titleButtons().find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
+  return b ? { id: b.id, right: x > b.x + b.w / 2 } : null;
+}
 canvas.addEventListener('pointermove', (e) => {
   hoverBtn = buttonAt(e);
-  canvas.style.cursor = hoverBtn ? 'pointer' : 'default';
+  const tb = titleButtonAt(e);
+  hoverTitle = tb ? tb.id : null;
+  canvas.style.cursor = hoverBtn || hoverTitle ? 'pointer' : 'default';
 });
 canvas.addEventListener('click', (e) => {
+  const tb = titleButtonAt(e);
+  if (tb) {
+    if (tb.id === 'p1') players1 = true;
+    else if (tb.id === 'p2') players1 = false;
+    else if (tb.id === 'level') changeLevel(tb.right ? 1 : -1);
+    return;
+  }
   const id = buttonAt(e);
   if (id === 'pause') state = state === 'paused' ? 'playing' : 'paused';
   else if (id === 'restart') startGame();   // fresh game, series score kept
