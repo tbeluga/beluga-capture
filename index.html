@@ -111,7 +111,7 @@
     <ul>
       <li>Steal enemy fish, bring them to your "fish caught" circle.</li>
       <li>Rescue your own fish from the enemy's caught circle and carry them back to your "home fish" circle.</li>
-      <li>Shells only count on the enemy half. Seaweed 2, scissors 4, slime ball 6.</li>
+      <li>Shells only count on the enemy half. Seaweed 2, scissors 4, slime ball 6. The slime ball shoots out of your beluga's head the way it's swimming and bounces off the edges and seaweed.</li>
       <li>Catch all 5 enemy fish to win. <kbd>Esc</kbd> pauses.</li>
       <li>On the title screen, press <kbd>1</kbd> to play Blue against the computer (WASD or arrows) or <kbd>2</kbd> for two players.</li>
     </ul>
@@ -184,10 +184,9 @@ const CUT_TIME = 1.5;           // seconds of holding the cut key
 
 // Slime ball
 const SLIME_R = 16;
-const SLIME_LIFE = 12;
+const SLIME_LIFE = 10;          // s before it fades away
 const SLIME_FADE = 2;
-const SLIME_VMIN = 110;
-const SLIME_VMAX = 180;
+const SLIME_SPEED = 360;        // px/s; shot from the beluga's head, then bounces off the edges and seaweed
 
 // Misc
 const MAX_DT = 0.05;
@@ -199,12 +198,13 @@ const TEAM_NAME = { blue: 'Blue', orange: 'Orange' };
 const OTHER = { blue: 'orange', orange: 'blue' };
 
 // Computer opponent (one-player mode: you are Blue, the computer is Orange)
+// aim: how far off (radians, at most) the computer's slime shots can be
 const AI_LEVELS = {
   //        speed = share of BELUGA_SPEED, think = seconds between decisions,
   //        evade = how far away it starts dodging you, buyRate = purchases per second when affordable
-  easy:   { label: 'Easy',   speed: 0.72, think: 0.45, evade: 120, buyRate: 0.25, patience: 3.5 },
-  normal: { label: 'Normal', speed: 0.86, think: 0.26, evade: 170, buyRate: 0.6,  patience: 2.2 },
-  hard:   { label: 'Hard',   speed: 1.0,  think: 0.14, evade: 220, buyRate: 1.4,  patience: 1.2 },
+  easy:   { label: 'Easy',   speed: 0.72, think: 0.45, evade: 120, buyRate: 0.25, patience: 3.5, aim: 0.4 },
+  normal: { label: 'Normal', speed: 0.86, think: 0.26, evade: 170, buyRate: 0.6,  patience: 2.2, aim: 0.18 },
+  hard:   { label: 'Hard',   speed: 1.0,  think: 0.14, evade: 220, buyRate: 1.4,  patience: 1.2, aim: 0.05 },
 };
 const AI_ORDER = ['easy', 'normal', 'hard'];
 
@@ -382,6 +382,7 @@ function makePlayer(team) {
     team, x: BASE_X[team], y: BASE_Y,
     facing: team === 'blue' ? 'right' : 'left',
     lastH: team === 'blue' ? 'right' : 'left',
+    moving: false, aim: { x: team === 'blue' ? 1 : -1, y: 0 },   // last swim direction
     alive: true, respawn: 0, protect: 0,
     shells: 0, scissors: false,
     carry: null, cutT: 0, cutTarget: null, cutCandidate: null,
@@ -476,16 +477,20 @@ function buyScissors(p) {
   p.shells -= COST_SCISSORS;
 }
 
-function buySlime(p) {
+// Shoots a slime ball out of the beluga's head: the way it is swimming, or straight ahead
+// (the way its face points) when it is holding still. The computer passes its own aim.
+function buySlime(p, aim) {
   if (!p.alive || p.shells < COST_SLIME) return;
   if (game.slimes.some(s => s.owner === p.team)) return;
-  const minX = p.team === 'blue' ? MID + SLIME_R : SLIME_R;
-  const maxX = p.team === 'blue' ? W - SLIME_R : MID - SLIME_R;
-  const sgn = () => (Math.random() < 0.5 ? -1 : 1);
+  const sgn = faces(p) ? -1 : 1;
+  let d = aim || (p.moving ? p.aim : { x: sgn, y: 0 });
+  const l = Math.hypot(d.x, d.y) || 1; d = { x: d.x / l, y: d.y / l };
+  const { hw, hh } = belugaHalf(p.team);
+  const hx = p.x + sgn * hw * 0.55, hy = p.y - hh * 0.25;   // the head (art faces right)
   game.slimes.push({
-    owner: p.team, minX, maxX,
-    x: rand(minX, maxX), y: rand(SLIME_R, H - SLIME_R),
-    vx: sgn() * rand(SLIME_VMIN, SLIME_VMAX), vy: sgn() * rand(SLIME_VMIN, SLIME_VMAX),
+    owner: p.team,
+    x: clamp(hx + d.x * 10, SLIME_R, W - SLIME_R), y: clamp(hy + d.y * 10, SLIME_R, H - SLIME_R),
+    vx: d.x * SLIME_SPEED, vy: d.y * SLIME_SPEED,
     life: SLIME_LIFE, phase: Math.random() * 6,
   });
   p.shells -= COST_SLIME;
@@ -541,7 +546,9 @@ function updatePlayer(p, dt) {
     dx = (holding(p, 'right') ? 1 : 0) - (holding(p, 'left') ? 1 : 0);
     dy = (holding(p, 'down') ? 1 : 0) - (holding(p, 'up') ? 1 : 0);
   }
-  if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+  p.moving = Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01;
+  if (p.moving) {
+    { const l = Math.hypot(dx, dy); p.aim = { x: dx / l, y: dy / l }; }
     if (Math.abs(dx) >= Math.abs(dy)) p.facing = dx > 0 ? 'right' : 'left';
     else p.facing = dy > 0 ? 'down' : 'up';
     if (dx) {
@@ -656,9 +663,16 @@ function update(dt) {
     const s = game.slimes[i];
     s.life -= dt;
     if (s.life <= 0) { game.slimes.splice(i, 1); continue; }
-    s.x += s.vx * dt; s.y += s.vy * dt;
-    if (s.x < s.minX) { s.x = s.minX; s.vx = Math.abs(s.vx); }
-    if (s.x > s.maxX) { s.x = s.maxX; s.vx = -Math.abs(s.vx); }
+    // move one axis at a time; bumping into seaweed on that axis bounces it back
+    // (a ball that starts inside seaweed is let out instead of trapped)
+    const inWeed = (x, y) => game.walls.some(w => circleRectDist(x, y, w) < SLIME_R);
+    const nx = s.x + s.vx * dt;
+    if (inWeed(nx, s.y) && !inWeed(s.x, s.y)) s.vx = -s.vx; else s.x = nx;
+    const ny = s.y + s.vy * dt;
+    if (inWeed(s.x, ny) && !inWeed(s.x, s.y)) s.vy = -s.vy; else s.y = ny;
+    // bounce off the edges of the board
+    if (s.x < SLIME_R) { s.x = SLIME_R; s.vx = Math.abs(s.vx); }
+    if (s.x > W - SLIME_R) { s.x = W - SLIME_R; s.vx = -Math.abs(s.vx); }
     if (s.y < SLIME_R) { s.y = SLIME_R; s.vy = Math.abs(s.vy); }
     if (s.y > H - SLIME_R) { s.y = H - SLIME_R; s.vy = -Math.abs(s.vy); }
     const victim = game.players[OTHER[s.owner]];
@@ -723,7 +737,17 @@ function aiUpdate(p, dt) {
     for (const s of game.slimes) {
       if (s.owner === p.team) continue;
       const d = Math.max(1, dist(p.x, p.y, s.x, s.y));
-      if (d < 130) { const w = (130 - d) / 130 * 2.6; dx += (p.x - s.x) / d * w; dy += (p.y - s.y) / d * w; }
+      if (d < 110) { const w = (110 - d) / 110 * 2.6; dx += (p.x - s.x) / d * w; dy += (p.y - s.y) / d * w; }
+      // a ball flying toward us: step sideways out of its path
+      const rx = p.x - s.x, ry = p.y - s.y, sp = Math.hypot(s.vx, s.vy) || 1;
+      const along = (rx * s.vx + ry * s.vy) / sp;               // how far ahead of the ball we are
+      if (along > 0 && along < cfg.evade + 120) {
+        const side = (rx * s.vy - ry * s.vx) / sp;               // how far off its line we are
+        if (Math.abs(side) < 70) {
+          const sgn = side >= 0 ? 1 : -1, w = (70 - Math.abs(side)) / 70 * 2.2;
+          dx += (s.vy / sp) * sgn * w; dy += (-s.vx / sp) * sgn * w;
+        }
+      }
     }
   }
   // side-step around seaweed that is in the way
@@ -817,8 +841,13 @@ function aiThink(p, e, cfg, interval) {
 
   // --- spending shells ---
   if (p.shells >= COST_SLIME && !game.slimes.some(s => s.owner === p.team) &&
-      e.alive && onOwnHalf(e) && chance(cfg.buyRate)) {
-    buySlime(p);
+      e.alive && e.protect <= 0 && dist(p.x, p.y, e.x, e.y) < 520 && chance(cfg.buyRate)) {
+    // aim where the opponent is heading, a little off depending on difficulty
+    const t = dist(p.x, p.y, e.x, e.y) / SLIME_SPEED;
+    const tx = clamp(e.x + ai.enemyVel.x * t, 0, W), ty = clamp(e.y + ai.enemyVel.y * t, 0, H);
+    const sgn = faces(p) ? -1 : 1, { hw, hh } = belugaHalf(p.team);
+    const ang = Math.atan2(ty - (p.y - hh * 0.25), tx - (p.x + sgn * hw * 0.55)) + rand(-cfg.aim, cfg.aim);
+    buySlime(p, { x: Math.cos(ang), y: Math.sin(ang) });
   } else if (p.shells >= COST_SEAWEED && ai.seaweedCD <= 0 && myHalf(p.x) && !p.carry &&
              Math.abs(p.x - MID) > 70 && Math.abs(p.x - homeX) > 140 &&
              game.walls.filter(w => w.owner === p.team).length < 4 &&
@@ -1303,7 +1332,7 @@ function drawTitle() {
     ['shell', 'Grab shells on their side to buy things'],
     ['seaweed', 'Seaweed blocks the way', COST_SEAWEED],
     ['scissors', 'Scissors cut down seaweed', COST_SCISSORS],
-    ['slime', 'Slime ball bounces around', COST_SLIME],
+    ['slime', 'Slime ball shoots & bounces', COST_SLIME],
   ];
   howRows.forEach(([icon, text, cost], i) => {
     const col = i < 3 ? 0 : 1, row = i % 3;
