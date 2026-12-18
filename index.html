@@ -142,11 +142,10 @@ const FISH_DRAW_W = 42;        // fish sprite width on the board
 const PIXEL_ART = false;       // true turns image smoothing off
 
 // Belugas
-const BELUGA_R = 22;
+const HIT_CELL = 3;            // the beluga hitbox is its drawn shape, sampled in 3px cells
 const BELUGA_SPEED = 400;      // px/s
 const BASE_X = { blue: 90, orange: W - 90 };
 const BASE_Y = H / 2;
-const TAG_DIST = 2 * BELUGA_R + 2;
 const RESPAWN_TIME = 5;        // s
 const PROTECT_TIME = 1.5;      // s of slime protection after respawn
 
@@ -158,7 +157,7 @@ const HOME_Y = Math.round(H * 0.29);
 const CAUGHT_Y = Math.round(H * 0.71);
 const CIRCLE_R = 66;
 const FISH_RING_R = 47;
-const FISH_PICKUP_R = 38;
+const FISH_HIT_R = 15;          // a resting fish counts as touched when the beluga's body reaches it
 
 // Shells
 const SHELL_INTERVAL = 1.1;
@@ -176,11 +175,11 @@ const COST_SLIME = 6;
 // Seaweed
 const SEAWEED_LEN = 110;
 const SEAWEED_THICK = 8;
-const SEAWEED_AHEAD = 50;
+const SEAWEED_GAP = 10;         // space between the beluga's nose and the new seaweed
 const SEAWEED_MAX = 6;
 
 // Scissors
-const CUT_RANGE = 62;           // from beluga center to the wall, so the sprite's nose reaching it counts
+const CUT_REACH = 18;           // how close (from the beluga's body edge) a wall must be to cut it
 const CUT_TIME = 1.5;           // seconds of holding the cut key
 
 // Slime ball
@@ -220,7 +219,8 @@ const CONTROLS = {
 
 // ===================== Canvas setup =====================
 const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
+let ctx = canvas.getContext('2d');
+function ctxSwap(g) { ctx = g; }
 canvas.tabIndex = 0;            // lets the page take keyboard focus when embedded
 canvas.style.outline = 'none';
 canvas.addEventListener('pointerdown', () => canvas.focus());
@@ -269,6 +269,89 @@ function circleRectDist(cx, cy, r) {
   const nx = clamp(cx, r.x, r.x + r.w), ny = clamp(cy, r.y, r.y + r.h);
   return Math.hypot(cx - nx, cy - ny);
 }
+
+// ---- Beluga hitbox: the whole drawn beluga (its non-transparent pixels), mirrored when facing left ----
+const hitMasks = {};
+function belugaMask(team) {
+  if (hitMasks[team]) return hitMasks[team];
+  const key = 'beluga-' + team;
+  const { w, h } = spriteSize(key, BELUGA_DRAW_W);
+  const cols = Math.ceil(w / HIT_CELL), rows = Math.ceil(h / HIT_CELL);
+  const grid = new Uint8Array(cols * rows);
+  try {
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(w); c.height = Math.ceil(h);
+    const g = c.getContext('2d');
+    const s = images[key];
+    if (s && s.ok) g.drawImage(s.im, 0, 0, w, h);
+    else { g.translate(w / 2, h / 2); const keep = ctx; ctxSwap(g); fallbackBeluga(w, h, team); ctxSwap(keep); }
+    const a = g.getImageData(0, 0, c.width, c.height).data;
+    for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+      if (a[(y * c.width + x) * 4 + 3] > 90) grid[Math.floor(y / HIT_CELL) * cols + Math.floor(x / HIT_CELL)] = 1;
+    }
+  } catch (err) {
+    // pixels unreadable: use an oval the size of the sprite
+    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+      const u = ((i + 0.5) * HIT_CELL - w / 2) / (w / 2), v = ((j + 0.5) * HIT_CELL - h / 2) / (h / 2);
+      if (u * u + v * v <= 1) grid[j * cols + i] = 1;
+    }
+  }
+  const cells = [];
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    if (grid[j * cols + i]) cells.push(i * HIT_CELL - w / 2, j * HIT_CELL - h / 2);
+  }
+  // only cache once the sprites have finished loading
+  const m = { w, h, cols, rows, grid, cells };
+  if (state !== 'loading') hitMasks[team] = m;
+  return m;
+}
+function belugaHalf(team) { const m = belugaMask(team); return { hw: m.w / 2, hh: m.h / 2 }; }
+// calls fn(x0, y0) with the world top-left of each solid cell; stops early if fn returns true
+function eachCell(team, x, y, faceLeft, fn) {
+  const m = belugaMask(team), c = m.cells;
+  for (let k = 0; k < c.length; k += 2) {
+    const cx = faceLeft ? x - c[k] - HIT_CELL : x + c[k];
+    if (fn(cx, y + c[k + 1])) return true;
+  }
+  return false;
+}
+// does the beluga (at x, y) touch rect r, grown by margin on every side?
+function belugaHitsRect(team, x, y, faceLeft, r, margin = 0) {
+  const { hw, hh } = belugaHalf(team);
+  const rx0 = r.x - margin, ry0 = r.y - margin, rx1 = r.x + r.w + margin, ry1 = r.y + r.h + margin;
+  if (x + hw <= rx0 || x - hw >= rx1 || y + hh <= ry0 || y - hh >= ry1) return false;
+  return eachCell(team, x, y, faceLeft, (cx, cy) =>
+    cx < rx1 && cx + HIT_CELL > rx0 && cy < ry1 && cy + HIT_CELL > ry0);
+}
+// does the beluga touch the circle at (px, py) with radius r?
+function belugaHitsCircle(team, x, y, faceLeft, px, py, r) {
+  const { hw, hh } = belugaHalf(team);
+  if (Math.abs(px - x) >= hw + r || Math.abs(py - y) >= hh + r) return false;
+  const r2 = r * r;
+  return eachCell(team, x, y, faceLeft, (cx, cy) => {
+    const dx = px - clamp(px, cx, cx + HIT_CELL), dy = py - clamp(py, cy, cy + HIT_CELL);
+    return dx * dx + dy * dy < r2;
+  });
+}
+const faces = (p) => p.lastH === 'left';
+const touchesRect = (p, r, margin) => belugaHitsRect(p.team, p.x, p.y, faces(p), r, margin);
+const touchesCircle = (p, px, py, r) => belugaHitsCircle(p.team, p.x, p.y, faces(p), px, py, r);
+// do two belugas' bodies overlap?
+function belugasTouch(a, b) {
+  const A = belugaHalf(a.team), B = belugaHalf(b.team);
+  if (Math.abs(a.x - b.x) >= A.hw + B.hw || Math.abs(a.y - b.y) >= A.hh + B.hh) return false;
+  const mb = belugaMask(b.team), bl = faces(b);
+  return eachCell(a.team, a.x, a.y, faces(a), (cx, cy) => {
+    // this cell of a, in b's unmirrored local coordinates
+    let lx0 = bl ? b.x - (cx + HIT_CELL) : cx - b.x;
+    const lx1 = lx0 + HIT_CELL, ly0 = cy - b.y, ly1 = ly0 + HIT_CELL;
+    const i0 = Math.max(0, Math.floor((lx0 + mb.w / 2) / HIT_CELL)), i1 = Math.min(mb.cols - 1, Math.floor((lx1 - 0.01 + mb.w / 2) / HIT_CELL));
+    const j0 = Math.max(0, Math.floor((ly0 + mb.h / 2) / HIT_CELL)), j1 = Math.min(mb.rows - 1, Math.floor((ly1 - 0.01 + mb.h / 2) / HIT_CELL));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (mb.grid[j * mb.cols + i]) return true;
+    return false;
+  });
+}
+
 const onSide = (team, x) => team === 'blue' ? x < MID : x > MID;  // is x on team's half?
 const inEnemyHalf = (p) => !onSide(p.team, p.x) && p.x !== MID;
 const onOwnHalf = (p) => p.team === 'blue' ? p.x <= MID : p.x >= MID;
@@ -370,15 +453,17 @@ function buySeaweed(p) {
   if (!p.alive || p.shells < COST_SEAWEED) return;
   if (game.walls.filter(w => w.owner === p.team).length >= SEAWEED_MAX) return;
   const d = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[p.facing];
-  const cx = p.x + d[0] * SEAWEED_AHEAD, cy = p.y + d[1] * SEAWEED_AHEAD;
   const vertical = p.facing === 'left' || p.facing === 'right';
+  const { hw, hh } = belugaHalf(p.team);
+  const ahead = (vertical ? hw : hh) + SEAWEED_GAP + SEAWEED_THICK / 2;
+  const cx = p.x + d[0] * ahead, cy = p.y + d[1] * ahead;
   const w = vertical ? SEAWEED_THICK : SEAWEED_LEN, h = vertical ? SEAWEED_LEN : SEAWEED_THICK;
   const rect = { x: cx - w / 2, y: cy - h / 2, w, h, vertical, owner: p.team, born: game.time };
   // entirely inside own half and the board
   const minX = p.team === 'blue' ? 0 : MID, maxX = p.team === 'blue' ? MID : W;
   if (rect.x < minX || rect.x + rect.w > maxX || rect.y < 0 || rect.y + rect.h > H) return;
   for (const q of Object.values(game.players)) {
-    if (q.alive && circleRectDist(q.x, q.y, rect) < BELUGA_R) return;
+    if (q.alive && touchesRect(q, rect, 2)) return;
   }
   game.walls.push(rect);
   p.shells -= COST_SEAWEED;
@@ -407,9 +492,9 @@ function buySlime(p) {
 }
 
 // ===================== Update =====================
-function blocked(p, x, y) {
+function blocked(p, x, y, faceLeft = faces(p)) {
   for (const w of game.walls) {
-    if (w.owner !== p.team && circleRectDist(x, y, w) < BELUGA_R) return true;
+    if (w.owner !== p.team && belugaHitsRect(p.team, x, y, faceLeft, w)) return true;
   }
   return false;
 }
@@ -459,19 +544,24 @@ function updatePlayer(p, dt) {
   if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
     if (Math.abs(dx) >= Math.abs(dy)) p.facing = dx > 0 ? 'right' : 'left';
     else p.facing = dy > 0 ? 'down' : 'up';
-    if (dx) p.lastH = dx > 0 ? 'right' : 'left';
+    if (dx) {
+      // turn around only if the flipped beluga wouldn't end up inside enemy seaweed
+      const nh = dx > 0 ? 'right' : 'left';
+      if (nh !== p.lastH && !blocked(p, p.x, p.y, nh === 'left')) p.lastH = nh;
+    }
+    const { hw, hh } = belugaHalf(p.team);
     const len = Math.hypot(dx, dy);
     dx /= len; dy /= len;
-    const nx = clamp(p.x + dx * speed * dt, BELUGA_R, W - BELUGA_R);
+    const nx = clamp(p.x + dx * speed * dt, hw, W - hw);
     if (!blocked(p, nx, p.y)) p.x = nx;
-    const ny = clamp(p.y + dy * speed * dt, BELUGA_R, H - BELUGA_R);
+    const ny = clamp(p.y + dy * speed * dt, hh, H - hh);
     if (!blocked(p, p.x, ny)) p.y = ny;
   }
 
   // Shell collection (enemy half only)
   for (let i = game.shells.length - 1; i >= 0; i--) {
     const s = game.shells[i];
-    if (!onSide(p.team, s.x) && dist(p.x, p.y, s.x, s.y) < BELUGA_R + SHELL_R) {
+    if (!onSide(p.team, s.x) && touchesCircle(p, s.x, s.y, SHELL_R)) {
       game.shells.splice(i, 1);
       p.shells++;
       p.stats.shells++;
@@ -483,7 +573,7 @@ function updatePlayer(p, dt) {
     for (const f of game.fish) {
       if (!f.circle || f.circle.team === p.team) continue;
       const pos = slotPos(f.circle, f.n);
-      if (dist(p.x, p.y, pos.x, pos.y) < FISH_PICKUP_R) {
+      if (touchesCircle(p, pos.x, pos.y, FISH_HIT_R)) {
         f.from = f.circle; f.circle = null; f.carrier = p; p.carry = f;
         recomputeScore();
         break;
@@ -493,8 +583,8 @@ function updatePlayer(p, dt) {
 
   // Fish deposit: a stolen fish must be carried into your "fish caught" circle,
   // and a rescued fish of your own into your "home fish" circle.
-  if (p.carry && dist(p.x, p.y, CIRCLE_X[p.team],
-        p.carry.team === p.team ? HOME_Y : CAUGHT_Y) < CIRCLE_R) {
+  if (p.carry && touchesCircle(p, CIRCLE_X[p.team],
+        p.carry.team === p.team ? HOME_Y : CAUGHT_Y, CIRCLE_R)) {
     const f = p.carry;
     if (f.team !== p.team) { f.circle = { team: p.team, kind: 'caught' }; p.stats.caught++; }
     else { f.circle = { team: p.team, kind: 'home' }; p.stats.rescued++; }
@@ -508,8 +598,9 @@ function updatePlayer(p, dt) {
   if (p.scissors) {
     for (const w of game.walls) {
       if (w.owner === p.team) continue;
+      if (!touchesRect(p, w, CUT_REACH)) continue;
       const d = circleRectDist(p.x, p.y, w);
-      if (d <= CUT_RANGE && d < bestD) { best = w; bestD = d; }
+      if (d < bestD) { best = w; bestD = d; }
     }
   }
   p.cutCandidate = best;   // drawn as a highlight + "hold key" hint
@@ -538,7 +629,7 @@ function update(dt) {
   // Tagging: intruder touched by a defender who is on its home half
   for (const [p, e] of [[blue, orange], [orange, blue]]) {
     if (p.alive && e.alive && inEnemyHalf(p) && onOwnHalf(e) &&
-        dist(p.x, p.y, e.x, e.y) < TAG_DIST) kill(p);
+        belugasTouch(p, e)) kill(p);
   }
 
   // Shells
@@ -572,7 +663,7 @@ function update(dt) {
     if (s.y > H - SLIME_R) { s.y = H - SLIME_R; s.vy = -Math.abs(s.vy); }
     const victim = game.players[OTHER[s.owner]];
     if (victim.alive && victim.protect <= 0 &&
-        dist(victim.x, victim.y, s.x, s.y) < SLIME_R + BELUGA_R) kill(victim);
+        touchesCircle(victim, s.x, s.y, SLIME_R)) kill(victim);
   }
 }
 
@@ -663,7 +754,7 @@ function aiThink(p, e, cfg, interval) {
   }
   if (ai.stuckT >= 0.4) {
     ai.stuckT = 0;
-    const wallNear = game.walls.some(w => w.owner !== p.team && circleRectDist(p.x, p.y, w) <= CUT_RANGE);
+    const wallNear = game.walls.some(w => w.owner !== p.team && touchesRect(p, w, CUT_REACH));
     if (wallNear && !p.scissors && p.shells >= COST_SCISSORS && Math.random() < 0.7) buyScissors(p);
     if (p.scissors && wallNear) { ai.cutting = true; return; }
     const gx = ai.goal.x - p.x, gy = ai.goal.y - p.y, gl = Math.max(1, Math.hypot(gx, gy));
@@ -698,7 +789,7 @@ function aiThink(p, e, cfg, interval) {
     let gx = e.x + ai.enemyVel.x * lead, gy = e.y + ai.enemyVel.y * lead;
     // never step onto the opponent's half while defending (tags only count on our side)
     gx = p.team === 'orange' ? Math.max(gx, MID + 4) : Math.min(gx, MID - 4);
-    ai.goal = { x: gx, y: clamp(gy, BELUGA_R, H - BELUGA_R) };
+    ai.goal = { x: gx, y: clamp(gy, belugaHalf(p.team).hh, H - belugaHalf(p.team).hh) };
   } else {
     ai.mode = 'attack';
     // grab nearby shells on the enemy side first
@@ -1175,26 +1266,58 @@ function drawTitle() {
     });
   }
 
-  // How to play
-  const hx = UI_W / 2 - 262, hy = 292, hw = 524, hh = 126;
+  // How to play: each line has the real drawing from the game beside it
+  const hw = 620, hx = UI_W / 2 - hw / 2, hy = 288, hh = 142;
   ctx.fillStyle = 'rgba(5,30,50,0.62)';
   roundRect(hx, hy, hw, hh, 12); ctx.fill();
-  centerText('How to play', UI_W / 2, hy + 15, 'bold 14px ' + FONT, '#fff');
-  const lines = [
-    '🐟  Steal the other team\'s fish and carry them to your "fish caught" circle.',
-    '🛟  Rescue your captured fish and carry them back to your "home fish" circle.',
-    '🐳  Get tagged on the enemy\'s half and you\'re out for 5 seconds.',
-    '🐚  Collect shells only on the enemy side. Seaweed 2 · Scissors 4 · Slime ball 6.',
-    '🏆  Win by holding all 5 enemy fish in your caught circle at once.',
+  centerText('How to play', UI_W / 2, hy + 16, 'bold 15px ' + FONT, '#fff');
+  // two players: the team-colored icons take turns showing blue and orange
+  const mine = players1 ? 'blue' : (Math.floor(t / 1.6) % 2 ? 'orange' : 'blue');
+  const enemy = OTHER[mine];
+  const icons = {
+    fish: (x, y) => drawSprite('fish-' + enemy, x, y, 32, false, fallbackFish, enemy),
+    circle: (x, y) => {
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.beginPath(); ctx.arc(x, y, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = COLORS[mine]; ctx.lineWidth = 3.5; ctx.stroke();
+    },
+    shell: (x, y) => { ctx.save(); ctx.translate(x, y - 3); ctx.scale(1.1, 1.1); drawShell({ x: 0, y: 0, rot: -0.15, life: 99 }); ctx.restore(); },
+    seaweed: (x, y) => { ctx.save(); ctx.translate(x, y); ctx.scale(0.9, 0.9);
+      drawSeaweed({ x: -4, y: -15, w: 8, h: 30, vertical: true, owner: mine, born: 0 }, t); ctx.restore(); },
+    scissors: (x, y) => { ctx.font = '22px ' + FONT; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff'; ctx.fillText('✂️', x, y + 1); },
+    slime: (x, y) => { ctx.save(); ctx.translate(x, y); ctx.scale(0.8, 0.8);
+      drawSlime({ x: 0, y: 0, owner: mine, life: 99, phase: 0 }, t); ctx.restore(); },
+  };
+  const tiny = (x, y) => { ctx.save(); ctx.translate(x, y - 2); ctx.scale(0.62, 0.62); drawShell({ x: 0, y: 0, rot: 0, life: 99 }); ctx.restore(); };
+  const howRows = [
+    ['fish', 'Steal their fish → bring it to "fish caught"'],
+    ['circle', 'Rescue your fish → bring it back "home"'],
+    ['shell', 'Grab shells on their side to buy things'],
+    ['seaweed', 'Seaweed blocks the way', COST_SEAWEED],
+    ['scissors', 'Scissors cut down seaweed', COST_SCISSORS],
+    ['slime', 'Slime ball bounces around', COST_SLIME],
   ];
-  ctx.font = '13px ' + FONT; ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  lines.forEach((l, i) => ctx.fillText(l, hx + 18, hy + 37 + i * 19));
+  howRows.forEach(([icon, text, cost], i) => {
+    const col = i < 3 ? 0 : 1, row = i % 3;
+    const x0 = hx + 18 + col * (hw / 2 + 4), y0 = hy + 44 + row * 29;
+    icons[icon](x0 + 16, y0);
+    ctx.font = '600 14px ' + FONT; ctx.fillStyle = '#fff';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, x0 + 40, y0);
+    if (cost) {
+      const cx = hx + hw - 22;
+      ctx.font = 'bold 14px ' + FONT; ctx.textAlign = 'right'; ctx.fillStyle = '#ffd1e4';
+      ctx.fillText(String(cost), cx - 14, y0);
+      tiny(cx, y0);
+    }
+  });
+  centerText('Get tagged on their side and you\'re out for 5 seconds · Hold all 5 of their fish to win',
+    UI_W / 2, hy + hh - 14, '13px ' + FONT, 'rgba(255,255,255,0.8)');
 
   const pulse = 0.55 + 0.45 * Math.sin(t * 4);
   ctx.save();
   ctx.globalAlpha = pulse;
-  centerText('Press Space to start', UI_W / 2, 450, 'bold 24px ' + FONT, '#fff');
+  centerText('Press Space to start', UI_W / 2, 456, 'bold 24px ' + FONT, '#fff');
   ctx.restore();
   ctx.restore();
 }
