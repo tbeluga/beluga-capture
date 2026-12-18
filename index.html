@@ -98,20 +98,22 @@
     <h2 class="blue">Blue (Player 1)</h2>
     <p>Move <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><br>
     Seaweed <kbd>Q</kbd> · Scissors <kbd>E</kbd><br>
-    Cut (hold) <kbd>F</kbd> · Slime ball <kbd>R</kbd></p>
+    Cut (hold) <kbd>F</kbd> · Slime ball <kbd>R</kbd><br>
+    Speed boost <kbd>G</kbd></p>
   </section>
   <section>
     <h2 class="orange">Orange (Player 2)</h2>
     <p>Move <kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd><br>
     Seaweed <kbd>,</kbd> · Scissors <kbd>.</kbd><br>
-    Cut (hold) <kbd>/</kbd> · Slime ball <kbd>M</kbd></p>
+    Cut (hold) <kbd>/</kbd> · Slime ball <kbd>M</kbd><br>
+    Speed boost <kbd>N</kbd></p>
   </section>
   <section>
     <h2>Rules</h2>
     <ul>
       <li>Steal enemy fish, bring them to your "fish caught" circle.</li>
       <li>Rescue your own fish from the enemy's caught circle and carry them back to your "home fish" circle.</li>
-      <li>Shells only count on the enemy half. Seaweed 2, scissors 4, slime ball 6. The slime ball shoots out of your beluga's head the way it's swimming. Once it reaches the other team's side it bounces around there (off the edges, their seaweed and the middle line); on your own side it pops if it hits the edge.</li>
+      <li>Shells only count on the enemy half. Seaweed 1, scissors 2, slime ball 4, speed boost 6 (swim faster for 4 seconds). The slime ball shoots out of your beluga's head the way it's swimming. Once it reaches the other team's side it bounces around there (off the edges, their seaweed and the middle line); on your own side it pops if it hits the edge.</li>
       <li>Catch all 5 enemy fish to win. <kbd>Esc</kbd> pauses.</li>
       <li>On the title screen, press <kbd>1</kbd> to play Blue against the computer (WASD or arrows) or <kbd>2</kbd> for two players.</li>
     </ul>
@@ -168,9 +170,14 @@ const SHELL_MARGIN = 30;
 const SHELL_R = 12;
 
 // Costs
-const COST_SEAWEED = 2;
-const COST_SCISSORS = 4;
-const COST_SLIME = 6;
+const COST_SEAWEED = 1;
+const COST_SCISSORS = 2;
+const COST_SLIME = 4;
+const COST_BOOST = 6;
+
+// Speed boost
+const BOOST_TIME = 4;           // seconds
+const BOOST_MULT = 1.5;         // how much faster
 
 // Seaweed
 const SEAWEED_LEN = 110;
@@ -210,11 +217,11 @@ const AI_ORDER = ['easy', 'normal', 'hard'];
 
 const CONTROLS = {
   blue:   { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD',
-            seaweed: 'KeyQ', scissors: 'KeyE', cut: 'KeyF', slime: 'KeyR',
-            labels: { move: 'W A S D', seaweed: 'Q', scissors: 'E', cut: 'F', slime: 'R' } },
+            seaweed: 'KeyQ', scissors: 'KeyE', cut: 'KeyF', slime: 'KeyR', boost: 'KeyG',
+            labels: { move: 'W A S D', seaweed: 'Q', scissors: 'E', cut: 'F', slime: 'R', boost: 'G' } },
   orange: { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
-            seaweed: 'Comma', scissors: 'Period', cut: 'Slash', slime: 'KeyM',
-            labels: { move: 'Arrow keys', seaweed: ',', scissors: '.', cut: '/', slime: 'M' } },
+            seaweed: 'Comma', scissors: 'Period', cut: 'Slash', slime: 'KeyM', boost: 'KeyN',
+            labels: { move: 'Arrow keys', seaweed: ',', scissors: '.', cut: '/', slime: 'M', boost: 'N' } },
 };
 
 // ===================== Canvas setup =====================
@@ -320,6 +327,9 @@ const SOUNDS = {
   snip:    (x) => noise(x, 0.05, { filter: 'highpass', freq: 3500, vol: 0.3 }),
   cutDone: (x) => { noise(x, 0.05, { filter: 'highpass', freq: 3500, vol: 0.35 }); noise(x, 0.05, { filter: 'highpass', freq: 4200, vol: 0.35, delay: 0.09 });
                     noise(x, 0.35, { filter: 'bandpass', freq: 2000, to: 400, vol: 0.3, delay: 0.12 }); },
+  boost:   (x) => { noise(x, 0.45, { filter: 'bandpass', freq: 300, to: 3000, vol: 0.35, q: 2 });
+                    [440, 660, 880].forEach((f, i) => tone(x, f, 0.12, { type: 'square', vol: 0.07, delay: i * 0.05 })); },
+  boostEnd:(x) => tone(x, 700, 0.22, { type: 'triangle', to: 300, vol: 0.14 }),
   shoot:   (x) => { tone(x, 900, 0.16, { to: 180, vol: 0.28 }); noise(x, 0.12, { freq: 1500, to: 300, vol: 0.3, q: 3 }); },
   boing:   (x) => tone(x, 240, 0.16, { to: 480, vol: 0.16 }),
   pop:     (x) => { tone(x, 700, 0.08, { to: 90, vol: 0.22 }); noise(x, 0.05, { freq: 3000, vol: 0.15 }); },
@@ -496,7 +506,7 @@ function makePlayer(team) {
     facing: team === 'blue' ? 'right' : 'left',
     lastH: team === 'blue' ? 'right' : 'left',
     moving: false, aim: { x: team === 'blue' ? 1 : -1, y: 0 },   // last swim direction
-    alive: true, respawn: 0, protect: 0,
+    alive: true, respawn: 0, protect: 0, boost: 0,
     shells: 0, scissors: false,
     carry: null, cutT: 0, cutTarget: null, cutCandidate: null,
     ctl: CONTROLS[team],
@@ -547,6 +557,7 @@ window.addEventListener('keydown', (e) => {
         if (e.code === c.seaweed) ok = buySeaweed(p);
         else if (e.code === c.scissors) ok = buyScissors(p);
         else if (e.code === c.slime) ok = buySlime(p);
+        else if (e.code === c.boost) ok = buyBoost(p);
         if (ok === false) sfx('nope', p.x);
       }
     }
@@ -619,6 +630,15 @@ function buySlime(p, aim) {
   return true;
 }
 
+// Speed boost: swim BOOST_MULT times faster for BOOST_TIME seconds (one at a time)
+function buyBoost(p) {
+  if (!p.alive || p.boost > 0 || p.shells < COST_BOOST) return false;
+  p.boost = BOOST_TIME;
+  p.shells -= COST_BOOST;
+  sfx('boost', p.x);
+  return true;
+}
+
 // ===================== Update =====================
 function blocked(p, x, y, faceLeft = faces(p)) {
   for (const w of game.walls) {
@@ -637,6 +657,7 @@ function kill(p) {
     p.carry = null;
   }
   p.cutT = 0; p.cutTarget = null; p.cutCandidate = null;
+  p.boost = 0;
   p.stats.ko++;
 }
 
@@ -669,6 +690,11 @@ function updatePlayer(p, dt) {
   } else {
     dx = (holding(p, 'right') ? 1 : 0) - (holding(p, 'left') ? 1 : 0);
     dy = (holding(p, 'down') ? 1 : 0) - (holding(p, 'up') ? 1 : 0);
+  }
+  if (p.boost > 0) {
+    speed *= BOOST_MULT;
+    p.boost -= dt;
+    if (p.boost <= 0) { p.boost = 0; sfx('boostEnd', p.x); }
   }
   p.moving = Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01;
   if (p.moving) {
@@ -985,7 +1011,13 @@ function aiThink(p, e, cfg, interval) {
   }
 
   // --- spending shells ---
-  if (p.shells >= COST_SLIME && !game.slimes.some(s => s.owner === p.team) &&
+  // speed boost: to run home with a stolen fish, or to catch an intruder who has one of ours
+  const escaping = p.carry && !onOwnHalf(p);
+  const chasing = e.alive && inEnemyHalf(e) && (e.carry || dist(e.x, e.y, CIRCLE_X[p.team], HOME_Y) < 260) &&
+                  dist(p.x, p.y, e.x, e.y) < 420;
+  if (p.shells >= COST_BOOST && !(p.boost > 0) && (escaping || chasing) && chance(cfg.buyRate)) {
+    buyBoost(p);
+  } else if (p.shells >= COST_SLIME && !game.slimes.some(s => s.owner === p.team) &&
       e.alive && e.protect <= 0 && dist(p.x, p.y, e.x, e.y) < 520 && chance(cfg.buyRate)) {
     // aim where the opponent is heading, a little off depending on difficulty
     const t = dist(p.x, p.y, e.x, e.y) / SLIME_SPEED;
@@ -1253,6 +1285,7 @@ function drawPlayer(p) {
     ctx.restore();
     return;
   }
+  if (p.boost > 0) drawSpeedLines(p);
   ctx.save();
   if (p.protect > 0) ctx.globalAlpha = Math.floor(p.protect * 10) % 2 ? 0.4 : 1;
   const h = drawBelugaSprite(p.team, p.x, p.y, faceLeft);
@@ -1263,10 +1296,10 @@ function drawPlayer(p) {
     drawFishSprite(p.carry.team, p.x, top - fh / 2 + 2 + Math.sin(game.time * 6) * 1.5, faceLeft);
     top -= fh - 2;
   }
-  if (p.scissors) {
+  if (p.scissors || p.boost > 0) {
     ctx.font = '14px ' + FONT;
     ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-    ctx.fillText('✂️', p.x, top);
+    ctx.fillText((p.scissors ? '✂️' : '') + (p.boost > 0 ? '⚡' : ''), p.x, top);
   }
   const by = p.y + h / 2 + 6;
   if (p.cutT > 0) {
@@ -1293,6 +1326,24 @@ function whiteBox(x, y, w, h, r, alpha = 1) {
   roundRect(x, y, w, h, r);
 }
 
+// white streaks trailing behind a boosted beluga (fading in its last second)
+function drawSpeedLines(p) {
+  const { hw, hh } = belugaHalf(p.team);
+  const a = p.moving ? p.aim : { x: faces(p) ? -1 : 1, y: 0 };
+  const nx = -a.y, ny = a.x;           // sideways
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, p.boost) * 0.85;
+  ctx.strokeStyle = '#ffffff'; ctx.lineCap = 'round'; ctx.lineWidth = 4;
+  const t = game.time * 14;
+  [-0.55, 0, 0.55].forEach((k, i) => {
+    const back = hw * 0.9 + 6 + ((t + i * 1.7) % 3) * 4;
+    const sx = p.x - a.x * back + nx * k * hh, sy = p.y - a.y * back + ny * k * hh;
+    const len = 26 - Math.abs(k) * 12;
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx - a.x * len, sy - a.y * len); ctx.stroke();
+  });
+  ctx.restore();
+}
+
 function roundRect(x, y, w, h, r) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
@@ -1306,7 +1357,7 @@ function roundRect(x, y, w, h, r) {
 function drawHUD() {
   for (const team of ['blue', 'orange']) {
     const p = game.players[team];
-    const pw = 196, ph = 100;
+    const pw = 196, ph = 117;
     const x = team === 'blue' ? 8 : W - 8 - pw, y = 8;
     ctx.save();
     ctx.shadowColor = 'rgba(0,20,40,0.35)'; ctx.shadowBlur = 10; ctx.shadowOffsetY = 3;
@@ -1317,7 +1368,7 @@ function drawHUD() {
     ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
     ctx.font = '700 20px ' + FONT;
     ctx.fillStyle = '#14324a';
-    ctx.fillText(`🐚 ${p.shells}   🐟 ${game.score[team]}/${WIN_COUNT}${p.scissors ? '  ✂️' : ''}`, x + 12, y + 20);
+    ctx.fillText(`🐚 ${p.shells}   🐟 ${game.score[team]}/${WIN_COUNT}${p.scissors ? '  ✂️' : ''}${p.boost > 0 ? '  ⚡' + Math.ceil(p.boost) : ''}`, x + 12, y + 20);
     ctx.fillStyle = COLORS[team]; ctx.globalAlpha = 0.45; ctx.fillRect(x + 10, y + 37, pw - 20, 2); ctx.globalAlpha = 1;
     // name tag under the panel in one-player mode
     if (players1) {
@@ -1334,6 +1385,7 @@ function drawHUD() {
       [L.seaweed, 'Seaweed', COST_SEAWEED, game.walls.filter(w => w.owner === team).length < SEAWEED_MAX],
       [L.scissors, 'Scissors', COST_SCISSORS, !p.scissors],
       [L.slime, 'Slime ball', COST_SLIME, !game.slimes.some(s => s.owner === team)],
+      [L.boost, 'Speed boost', COST_BOOST, !(p.boost > 0)],
     ];
     ctx.font = '600 15px ' + FONT;
     items.forEach(([key, name, cost, avail], i) => {
@@ -1424,7 +1476,7 @@ function drawTitle() {
 
   // Player cards
   for (const team of ['blue', 'orange']) {
-    const cw = 250, chh = 132, cx = team === 'blue' ? UI_W / 2 - cw - 12 : UI_W / 2 + 12, cy = 148;
+    const cw = 250, chh = 140, cx = team === 'blue' ? UI_W / 2 - cw - 12 : UI_W / 2 + 12, cy = 146;
     whiteBox(cx, cy, cw, chh, 12, 0.94);
     ctx.strokeStyle = COLORS[team]; ctx.lineWidth = 3; ctx.stroke();
     // huge beluga beside its card, facing the middle, bobbing gently
@@ -1437,15 +1489,16 @@ function drawTitle() {
     ctx.fillText(`${TEAM_NAME[team]} · ${who}`, cx + 16, cy + 22);
     const L = CONTROLS[team].labels, O = CONTROLS.orange.labels;
     const rows = !players1
-      ? [['Move', L.move], ['Seaweed', L.seaweed], ['Scissors', L.scissors], ['Cut (hold)', L.cut], ['Slime ball', L.slime]]
+      ? [['Move', L.move], ['Seaweed', L.seaweed], ['Scissors', L.scissors], ['Cut (hold)', L.cut], ['Slime ball', L.slime],
+         ['Speed boost', L.boost]]
       : team === 'blue'
         ? [['Move', 'WASD or arrows'], ['Seaweed', `${L.seaweed} or ${O.seaweed}`], ['Scissors', `${L.scissors} or ${O.scissors}`],
-           ['Cut (hold)', `${L.cut} or ${O.cut}`], ['Slime ball', `${L.slime} or ${O.slime}`]]
+           ['Cut (hold)', `${L.cut} or ${O.cut}`], ['Slime ball', `${L.slime} or ${O.slime}`], ['Speed boost', `${L.boost} or ${O.boost}`]]
         : [['Difficulty', AI_LEVELS[aiLevel].label], ['Change it', '← / → keys'], ['Steals and rescues fish', ''],
-           ['Guards its own side', ''], ['Buys seaweed and slime', '']];
+           ['Guards its own side', ''], ['Shoots slime at you', ''], ['Speeds up to escape or chase', '']];
     ctx.font = '13px ' + FONT;
     rows.forEach(([a, b], i) => {
-      const ry = cy + 46 + i * 18;
+      const ry = cy + 44 + i * 17;
       ctx.fillStyle = '#51667a'; ctx.textAlign = 'left'; ctx.fillText(a, cx + 16, ry);
       ctx.fillStyle = '#0d2236'; ctx.textAlign = 'right';
       ctx.font = 'bold 14px ' + FONT; ctx.fillText(b, cx + cw - 16, ry);
@@ -1454,7 +1507,7 @@ function drawTitle() {
   }
 
   // How to play: each line has the real drawing from the game beside it
-  const hw = 620, hx = UI_W / 2 - hw / 2, hy = 288, hh = 142;
+  const hw = 620, hx = UI_W / 2 - hw / 2, hy = 292, hh = 152;
   whiteBox(hx, hy, hw, hh, 12, 0.94);
   centerText('How to play', UI_W / 2, hy + 16, 'bold 15px ' + FONT, '#0d2236');
   // two players: the team-colored icons take turns showing blue and orange
@@ -1468,9 +1521,10 @@ function drawTitle() {
       ctx.strokeStyle = COLORS[mine]; ctx.lineWidth = 3.5; ctx.stroke();
     },
     shell: (x, y) => { ctx.save(); ctx.translate(x, y - 3); ctx.scale(1.1, 1.1); drawShell({ x: 0, y: 0, rot: -0.15, life: 99 }); ctx.restore(); },
-    seaweed: (x, y) => { ctx.save(); ctx.translate(x, y); ctx.scale(0.9, 0.9);
+    seaweed: (x, y) => { ctx.save(); ctx.translate(x, y); ctx.scale(0.72, 0.72);
       drawSeaweed({ x: -4, y: -15, w: 8, h: 30, vertical: true, owner: mine, born: 0 }, t); ctx.restore(); },
     scissors: (x, y) => { ctx.font = '22px ' + FONT; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff'; ctx.fillText('✂️', x, y + 1); },
+    boost: (x, y) => { ctx.font = '20px ' + FONT; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#0d2236'; ctx.fillText('⚡', x, y + 1); },
     slime: (x, y) => { ctx.save(); ctx.translate(x, y); ctx.scale(0.8, 0.8);
       drawSlime({ x: 0, y: 0, owner: mine, life: 99, phase: 0 }, t); ctx.restore(); },
   };
@@ -1482,10 +1536,11 @@ function drawTitle() {
     ['seaweed', 'Seaweed blocks the way', COST_SEAWEED],
     ['scissors', 'Scissors cut down seaweed', COST_SCISSORS],
     ['slime', 'Slime ball shoots & bounces', COST_SLIME],
+    ['boost', `Speed boost for ${BOOST_TIME} seconds`, COST_BOOST],
   ];
   howRows.forEach(([icon, text, cost], i) => {
-    const col = i < 3 ? 0 : 1, row = i % 3;
-    const x0 = hx + 18 + col * (hw / 2 + 4), y0 = hy + 44 + row * 29;
+    const col = i < 3 ? 0 : 1, row = i < 3 ? i : i - 3;
+    const x0 = hx + 18 + col * (hw / 2 + 4), y0 = hy + 47 + row * 24 + (col ? 0 : 12);
     icons[icon](x0 + 16, y0);
     ctx.font = '600 14px ' + FONT; ctx.fillStyle = '#0d2236';
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
@@ -1503,7 +1558,7 @@ function drawTitle() {
   const pulse = 0.55 + 0.45 * Math.sin(t * 4);
   ctx.save();
   ctx.globalAlpha = pulse;
-  centerText('Press Space to start', UI_W / 2, 456, 'bold 24px ' + FONT, '#fff');
+  centerText('Press Space to start', UI_W / 2, 463, 'bold 24px ' + FONT, '#fff');
   ctx.restore();
   ctx.restore();
 }
